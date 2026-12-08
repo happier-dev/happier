@@ -8,6 +8,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
@@ -20,6 +22,7 @@ const styles = StyleSheet.create(theme => ({
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
 export function DocumentPublicLinkSection(props: Readonly<{
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
+    updatePreview?: (isCurrent: () => boolean) => Promise<PluginSurfaceActionDispatchOutcome>;
 }>): React.ReactElement {
     const { link, idPrefix } = props;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
@@ -37,6 +40,22 @@ export function DocumentPublicLinkSection(props: Readonly<{
     });
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const [previewPending, setPreviewPending] = React.useState(false);
+    const updatePreview = async () => {
+        if (!props.updatePreview || !link.publication || link.readOnly || previewPending) return;
+        setPreviewPending(true);
+        try {
+            const outcome = await props.updatePreview(() => mounted.current);
+            if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
+                const failure = link.presentFailure({ ok: false, errorCode: outcome.code, error: outcome.message ?? outcome.reason });
+                Modal.alert(t('common.error'), failure.message);
+            }
+        } catch (error) {
+            if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
+        } finally {
+            if (mounted.current) setPreviewPending(false);
+        }
+    };
     const readAudit = async () => {
         if (audit.loading || link.readOnly) return;
         setAudit(previous => ({ ...previous, loading: true, failed: false, failure: undefined }));
@@ -62,9 +81,14 @@ export function DocumentPublicLinkSection(props: Readonly<{
             onCreate={link.create} onDelete={link.remove}
             notice={link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
                 kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : undefined}
-            linkControl={<ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
-                label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
-                onPress={() => { void readAudit(); }} />} />
+            linkControl={<>
+                {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
+                    testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
+                    disabled={previewPending} busy={previewPending} onPress={() => { void updatePreview(); }} /> : null}
+                <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
+                    label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
+                    onPress={() => { void readAudit(); }} />
+            </>} />
         {link.publication && (audit.failed || audit.rows) ? <View style={styles.audit}>
             {audit.failed ? <SurfaceStateCard size="line" kind="error" title={auditIssue?.message ?? t('session.collaboration.pane.linkLoadFailed')}
                 diagnosticCode={auditIssue?.code} diagnosticDetail={auditIssue?.diagnosticDetail}

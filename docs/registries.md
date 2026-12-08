@@ -650,6 +650,12 @@ update lifecycle.
 
 ## Actions and lifecycle
 
+In 0.3 development, asset packs saved from Store appear under the Account's
+Installed inventory and open the saved pack artifact. Adopting a Store Workflow
+saves its source lineage and automation recipes with the recipient's Workflow
+definition. A recipe becomes a scheduled automation only when the recipient
+chooses to create it.
+
 `registries.*` and `skills.*` use the canonical Action executor, spec-owned
 approval policy and generated CLI leaves. The present user's reversible writes
 act directly; deletion and installation follow their declared confirmations.

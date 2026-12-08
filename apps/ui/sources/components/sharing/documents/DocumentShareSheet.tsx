@@ -137,7 +137,6 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                 : publicLink.pendingApproval ? <SurfaceStateCard kind="empty" title={t('approvals.title')}
                     action={{ label: t('common.open'), onPress: publicLink.openPendingApproval }} />
                 : <DocumentSignedInLinkSection value={publicLink.publication !== null} shareUrl={publicLink.shareUrl}
-                    subject={props.kind === 'bot_template.v1' ? 'template' : 'document'}
                     scope={props.scope} idPrefix={context.idPrefix} presentFailure={publicLink.presentFailure} disabled={!publicLink.loaded || publicLink.loading || publicLink.readOnly}
                     onChange={async enabled => { if (enabled) await publicLink.create(); else await publicLink.remove(); }}
                     onReplace={async () => { await publicLink.create(); }} />

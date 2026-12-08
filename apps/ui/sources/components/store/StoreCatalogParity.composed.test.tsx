@@ -9,7 +9,6 @@ import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/regis
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
@@ -107,11 +106,11 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     type Route = Answer | { select: (input: unknown) => Answer | Promise<Answer> };
     const routes = new Map<string, Route>();
     let transport: ((path: string, init?: RequestInit) => Promise<Response | null>) | undefined;
-    const serverFeatures = createRootLayoutFeaturesResponse();
-    if (kind === 'workflow') {
-        expect(tryWriteServerEnabledBitInPlace(serverFeatures, 'workflows', true)).toBe(true);
-        expect(tryWriteServerEnabledBitInPlace(serverFeatures, 'communityIndex', true)).toBe(true);
-    }
+    const baseFeatures = createRootLayoutFeaturesResponse();
+    const serverFeatures = {
+        ...baseFeatures,
+        features: { ...baseFeatures.features, workflows: { enabled: true }, communityIndex: { enabled: true } },
+    };
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
         ...(kind === 'workflow' ? { serverFeatures } : {}),
         handleRequest: async (path, init) => {
@@ -282,8 +281,9 @@ it.each([true, false])('R6 Add reaches the existing install Action and preserves
     await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'browserExtension', item: expect.anything() }));
     // Keep this check at the controller's public detail contract: no internal hook or Action executor is mocked.
     const selected = state as Extract<ListingState, { kind: 'browserExtension' }>;
-    if (!selected.item) throw new Error('Expected the selected extension');
-    await act(async () => { await selected.config.detailFooter(selected.item!).primary.onPress(); });
+    if (!selected.item || !selected.config.detailFooter) throw new Error('Expected the selected extension and its action');
+    const installExtension = selected.config.detailFooter(selected.item).primary.onPress;
+    await act(async () => { await installExtension(); });
     const presented = dialogs.show.mock.calls.at(-1)?.[0] as unknown as { props: { form: ActionInputForm } };
     const form = presented.props.form;
     expect(form.getFields().map(field => field.path)).toEqual(['machineId', 'profileId']);

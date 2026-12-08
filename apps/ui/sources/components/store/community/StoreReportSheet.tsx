@@ -126,7 +126,7 @@ export function StoreReportSheet(
           theme={pluginTheme}
           options={options}
           accessibilityLabel={t('capabilities.store.community.report.entry')}
-          value={kind ?? undefined}
+          value={kind}
           disabled={disabled}
           onChange={setKind}
           testIDPrefix="store.report.kind"

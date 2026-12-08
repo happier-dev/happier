@@ -206,7 +206,7 @@ const en: StoreTranslation = {
   },
   setupFamilyTitle: 'Setup',
   checksFamilyTitle: 'Checks',
-  kindSentenceNames: { setup: 'setup', configuredCheck: 'checks', app: 'apps', browserExtension: 'browser extensions', mcpServer: 'MCP servers', skill: 'skills', agent: 'agents', provider: 'providers', plugin: 'plugins', starter: 'starters', software: 'software', watchedService: 'watched services' },
+  kindSentenceNames: { setup: 'setup', configuredCheck: 'checks', asset: 'asset packs', app: 'apps', browserExtension: 'browser extensions', mcpServer: 'MCP servers', skill: 'skills', agent: 'agents', provider: 'providers', plugin: 'plugins', starter: 'starters', software: 'software', watchedService: 'watched services' },
   startProject: 'Start a project',
   providerRunsOnMachines: 'Runs on your Machines',
   picksTitle: 'Happier picks',
@@ -297,7 +297,7 @@ const en: StoreTranslation = {
 const ca: StoreTranslation = {
   setupFamilyTitle: 'Configuració',
   checksFamilyTitle: 'Comprovacions',
-  kindSentenceNames: { setup: 'configuració', configuredCheck: 'comprovacions', app: 'aplicacions', browserExtension: 'extensions del navegador', mcpServer: 'servidors MCP', skill: 'habilitats', agent: 'agents', provider: 'proveïdors', plugin: 'connectors', starter: 'plantilles', software: 'programari', watchedService: 'serveis supervisats' },
+  kindSentenceNames: { setup: 'configuració', configuredCheck: 'comprovacions', asset: 'paquets de recursos gràfics', app: 'aplicacions', browserExtension: 'extensions del navegador', mcpServer: 'servidors MCP', skill: 'habilitats', agent: 'agents', provider: 'proveïdors', plugin: 'connectors', starter: 'plantilles', software: 'programari', watchedService: 'serveis supervisats' },
   allProjects: "Tots els projectes",
   browseStore: "Explora la botiga",
   suggestionsTitle: "Suggeriments per a aquest projecte",
@@ -444,7 +444,7 @@ const ca: StoreTranslation = {
 const de: StoreTranslation = {
   setupFamilyTitle: 'Einrichtung',
   checksFamilyTitle: 'Prüfungen',
-  kindSentenceNames: { setup: 'Einrichtung', configuredCheck: 'Prüfungen', app: 'Apps', browserExtension: 'Browser-Erweiterungen', mcpServer: 'MCP-Server', skill: 'Skills', agent: 'Agenten', provider: 'Anbieter', plugin: 'Plugins', starter: 'Vorlagen', software: 'Software', watchedService: 'überwachte Dienste' },
+  kindSentenceNames: { setup: 'Einrichtung', configuredCheck: 'Prüfungen', asset: 'Grafikpakete', app: 'Apps', browserExtension: 'Browser-Erweiterungen', mcpServer: 'MCP-Server', skill: 'Skills', agent: 'Agenten', provider: 'Anbieter', plugin: 'Plugins', starter: 'Vorlagen', software: 'Software', watchedService: 'überwachte Dienste' },
   allProjects: "Alle Projekte",
   browseStore: "Store durchsuchen",
   suggestionsTitle: "Für dieses Projekt empfohlen",
@@ -590,7 +590,7 @@ const de: StoreTranslation = {
 const es: StoreTranslation = {
   setupFamilyTitle: 'Configuración',
   checksFamilyTitle: 'Comprobaciones',
-  kindSentenceNames: { setup: 'configuración', configuredCheck: 'comprobaciones', app: 'aplicaciones', browserExtension: 'extensiones del navegador', mcpServer: 'servidores MCP', skill: 'habilidades', agent: 'agentes', provider: 'proveedores', plugin: 'complementos', starter: 'plantillas', software: 'software', watchedService: 'servicios supervisados' },
+  kindSentenceNames: { setup: 'configuración', configuredCheck: 'comprobaciones', asset: 'paquetes de recursos gráficos', app: 'aplicaciones', browserExtension: 'extensiones del navegador', mcpServer: 'servidores MCP', skill: 'habilidades', agent: 'agentes', provider: 'proveedores', plugin: 'complementos', starter: 'plantillas', software: 'software', watchedService: 'servicios supervisados' },
   allProjects: "Todos los proyectos",
   browseStore: "Explorar la tienda",
   suggestionsTitle: "Sugerencias para este proyecto",
@@ -736,7 +736,7 @@ const es: StoreTranslation = {
 const fr: StoreTranslation = {
   setupFamilyTitle: 'Configuration',
   checksFamilyTitle: 'Vérifications',
-  kindSentenceNames: { setup: 'configuration', configuredCheck: 'vérifications', app: 'applications', browserExtension: 'extensions du navigateur', mcpServer: 'serveurs MCP', skill: 'compétences', agent: 'agents', provider: 'fournisseurs', plugin: 'extensions', starter: 'modèles de départ', software: 'logiciels', watchedService: 'services surveillés' },
+  kindSentenceNames: { setup: 'configuration', configuredCheck: 'vérifications', asset: 'packs de ressources graphiques', app: 'applications', browserExtension: 'extensions du navigateur', mcpServer: 'serveurs MCP', skill: 'compétences', agent: 'agents', provider: 'fournisseurs', plugin: 'extensions', starter: 'modèles de départ', software: 'logiciels', watchedService: 'services surveillés' },
   allProjects: "Tous les projets",
   browseStore: "Parcourir le Store",
   suggestionsTitle: "Suggestions pour ce projet",
@@ -883,7 +883,7 @@ const fr: StoreTranslation = {
 const it: StoreTranslation = {
   setupFamilyTitle: 'Configurazione',
   checksFamilyTitle: 'Controlli',
-  kindSentenceNames: { setup: 'configurazione', configuredCheck: 'controlli', app: 'app', browserExtension: 'estensioni del browser', mcpServer: 'server MCP', skill: 'skill', agent: 'agenti', provider: 'fornitori', plugin: 'plugin', starter: 'modelli', software: 'software', watchedService: 'servizi monitorati' },
+  kindSentenceNames: { setup: 'configurazione', configuredCheck: 'controlli', asset: 'pacchetti di risorse grafiche', app: 'app', browserExtension: 'estensioni del browser', mcpServer: 'server MCP', skill: 'skill', agent: 'agenti', provider: 'fornitori', plugin: 'plugin', starter: 'modelli', software: 'software', watchedService: 'servizi monitorati' },
   allProjects: "Tutti i progetti",
   browseStore: "Esplora lo Store",
   suggestionsTitle: "Suggerimenti per questo progetto",
@@ -1029,7 +1029,7 @@ const it: StoreTranslation = {
 const ja: StoreTranslation = {
   setupFamilyTitle: 'セットアップ',
   checksFamilyTitle: 'チェック',
-  kindSentenceNames: { setup: 'セットアップ', configuredCheck: 'チェック', app: 'アプリ', browserExtension: 'ブラウザー拡張機能', mcpServer: 'MCP サーバー', skill: 'スキル', agent: 'エージェント', provider: 'プロバイダー', plugin: 'プラグイン', starter: 'スターター', software: 'ソフトウェア', watchedService: '監視対象サービス' },
+  kindSentenceNames: { setup: 'セットアップ', configuredCheck: 'チェック', asset: '素材パック', app: 'アプリ', browserExtension: 'ブラウザー拡張機能', mcpServer: 'MCP サーバー', skill: 'スキル', agent: 'エージェント', provider: 'プロバイダー', plugin: 'プラグイン', starter: 'スターター', software: 'ソフトウェア', watchedService: '監視対象サービス' },
   allProjects: "すべてのプロジェクト",
   browseStore: "ストアを見る",
   suggestionsTitle: "このプロジェクトへのおすすめ",
@@ -1174,7 +1174,7 @@ const ja: StoreTranslation = {
 const pl: StoreTranslation = {
   setupFamilyTitle: 'Konfiguracja',
   checksFamilyTitle: 'Sprawdzenia',
-  kindSentenceNames: { setup: 'konfiguracja', configuredCheck: 'sprawdzenia', app: 'aplikacje', browserExtension: 'rozszerzenia przeglądarki', mcpServer: 'serwery MCP', skill: 'umiejętności', agent: 'agenci', provider: 'dostawcy', plugin: 'wtyczki', starter: 'szablony', software: 'oprogramowanie', watchedService: 'monitorowane usługi' },
+  kindSentenceNames: { setup: 'konfiguracja', configuredCheck: 'sprawdzenia', asset: 'pakiety zasobów graficznych', app: 'aplikacje', browserExtension: 'rozszerzenia przeglądarki', mcpServer: 'serwery MCP', skill: 'umiejętności', agent: 'agenci', provider: 'dostawcy', plugin: 'wtyczki', starter: 'szablony', software: 'oprogramowanie', watchedService: 'monitorowane usługi' },
   allProjects: "Wszystkie projekty",
   browseStore: "Przeglądaj sklep",
   suggestionsTitle: "Propozycje dla tego projektu",
@@ -1320,7 +1320,7 @@ const pl: StoreTranslation = {
 const pt: StoreTranslation = {
   setupFamilyTitle: 'Configuração',
   checksFamilyTitle: 'Verificações',
-  kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: 'skills', agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
+  kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: 'skills', agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
   allProjects: "Todos os projetos",
   browseStore: "Explorar a loja",
   suggestionsTitle: "Sugestões para este projeto",
@@ -1467,7 +1467,7 @@ const pt: StoreTranslation = {
 const ru: StoreTranslation = {
   setupFamilyTitle: 'Настройка',
   checksFamilyTitle: 'Проверки',
-  kindSentenceNames: { setup: 'настройка', configuredCheck: 'проверки', app: 'приложения', browserExtension: 'расширения браузера', mcpServer: 'MCP-серверы', skill: 'навыки', agent: 'агенты', provider: 'поставщики', plugin: 'плагины', starter: 'шаблоны', software: 'программное обеспечение', watchedService: 'отслеживаемые службы' },
+  kindSentenceNames: { setup: 'настройка', configuredCheck: 'проверки', asset: 'наборы графики', app: 'приложения', browserExtension: 'расширения браузера', mcpServer: 'MCP-серверы', skill: 'навыки', agent: 'агенты', provider: 'поставщики', plugin: 'плагины', starter: 'шаблоны', software: 'программное обеспечение', watchedService: 'отслеживаемые службы' },
   allProjects: "Все проекты",
   browseStore: "Открыть магазин",
   suggestionsTitle: "Рекомендации для этого проекта",
@@ -1613,7 +1613,7 @@ const ru: StoreTranslation = {
 const zhHans: StoreTranslation = {
   setupFamilyTitle: '设置',
   checksFamilyTitle: '检查',
-  kindSentenceNames: { setup: '设置', configuredCheck: '检查', app: '应用', browserExtension: '浏览器扩展', mcpServer: 'MCP 服务器', skill: '技能', agent: '代理', provider: '提供方', plugin: '插件', starter: '入门模板', software: '软件', watchedService: '受监控服务' },
+  kindSentenceNames: { setup: '设置', configuredCheck: '检查', asset: '素材包', app: '应用', browserExtension: '浏览器扩展', mcpServer: 'MCP 服务器', skill: '技能', agent: '代理', provider: '提供方', plugin: '插件', starter: '入门模板', software: '软件', watchedService: '受监控服务' },
   allProjects: "所有项目",
   browseStore: "浏览商店",
   suggestionsTitle: "为此项目推荐",
@@ -1757,7 +1757,7 @@ const zhHans: StoreTranslation = {
 const zhHant: StoreTranslation = {
   setupFamilyTitle: '設定',
   checksFamilyTitle: '檢查',
-  kindSentenceNames: { setup: '設定', configuredCheck: '檢查', app: '應用程式', browserExtension: '瀏覽器擴充功能', mcpServer: 'MCP 伺服器', skill: '技能', agent: '代理', provider: '提供者', plugin: '外掛', starter: '入門範本', software: '軟體', watchedService: '受監控服務' },
+  kindSentenceNames: { setup: '設定', configuredCheck: '檢查', asset: '素材套件', app: '應用程式', browserExtension: '瀏覽器擴充功能', mcpServer: 'MCP 伺服器', skill: '技能', agent: '代理', provider: '提供者', plugin: '外掛', starter: '入門範本', software: '軟體', watchedService: '受監控服務' },
   allProjects: "所有專案",
   browseStore: "瀏覽商店",
   suggestionsTitle: "為此專案推薦",

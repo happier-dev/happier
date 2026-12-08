@@ -261,7 +261,8 @@ export function CapabilityAddModalBody<Item>(
  * with the same primitives and words, its action under the identity. Key it by item.
  */
 /** What a listing body reads from its kind's Add config; a kind without an Add dialog (Software) supplies only this. */
-export type CapabilityListingConfig<Item> = Pick<CapabilityAddModalConfig<Item>, 'renderDetail' | 'detailFooter' | 'onAdded' | 'testID' | 'detailScrollOffset'>
+export type CapabilityListingConfig<Item> = Pick<CapabilityAddModalConfig<Item>, 'renderDetail' | 'onAdded' | 'testID' | 'detailScrollOffset'>
+  & Partial<Pick<CapabilityAddModalConfig<Item>, 'detailFooter'>>
   & Readonly<{ catalog: Pick<CapabilityAddModalConfig<Item>['catalog'], 'itemKey'> }>;
 
 export function CapabilityListingDetail<Item>(props: Readonly<{

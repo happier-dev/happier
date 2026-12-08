@@ -55,6 +55,7 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
         const sections = {
             app: { kind: 'app', result: native.app },
             theme: { kind: 'theme', result: native.theme },
+            asset: { kind: 'asset', result: native.asset },
             browserExtension: { kind: 'browserExtension', result: native.browserExtension },
             software: { kind: 'software', result: native.software },
             setup: { kind: 'setup', result: props.inventory.operationalFamilies.setup },

@@ -16,8 +16,8 @@ export type MediaPictureProps = Readonly<{
   /** Tiny images scaled to an integer factor stay crisp. */
   pixelated?: boolean;
   fullResolution?: boolean;
-  /** `cover` crops into a fixed box (gallery thumbnails); the default draws the picture at `size`. */
-  fit?: 'fill' | 'cover';
+  /** Choose how a picture fits its box. The default draws at `size`. */
+  fit?: 'fill' | 'cover' | 'contain';
   /** SVG source text the page already holds (File page Source view); skips reading the URI. */
   svgText?: string | null;
   accessibilityLabel?: string;

@@ -142,13 +142,13 @@ export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAsse
     const admitted = useInstalledScope(input);
     const demand = React.useMemo<StoreDemand>(() => ({ presented: enabled }), [enabled]);
     const installed = useInstalledAssets(input, demand, admitted);
-    const requestedBodies = React.useRef<Map<string, number>>(new Map());
+    const requestedBodies = React.useRef<Map<string, number | undefined>>(new Map());
 
     React.useEffect(() => {
         if (!enabled) return;
         const missing = installed.rows.filter(
             (row) => row.pack === null && row.artifact.isDecrypted !== false && row.artifact.body === undefined
-                && requestedBodies.current.get(row.packId) !== row.artifact.bodyVersion,
+                && (!requestedBodies.current.has(row.packId) || requestedBodies.current.get(row.packId) !== row.artifact.bodyVersion),
         );
         if (missing.length === 0) return;
         const controller = new AbortController();

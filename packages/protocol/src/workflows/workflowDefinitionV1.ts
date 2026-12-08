@@ -1,4 +1,6 @@
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { RegistryCopyLineageV1Schema } from '../registries/registryCopyLineageV1.js';
+import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
@@ -110,6 +112,11 @@ export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictOb
   title: z.string().check(z.trim(), z.minLength(1)),
   description: z.optional(z.string()),
   captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+  /** Recipient-owned provenance and recipes. These are never scheduler registrations. */
+  storeCopy: z.optional(z.strictObject({
+    lineage: RegistryCopyLineageV1Schema,
+    automations: z.array(StoreWorkflowAutomationRecipeV1Schema),
+  })),
 }));
 export type WorkflowDefinitionMetadataV1 = z.infer<typeof WorkflowDefinitionMetadataV1Schema>;
 

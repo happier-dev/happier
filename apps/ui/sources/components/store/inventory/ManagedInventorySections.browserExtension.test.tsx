@@ -37,6 +37,7 @@ const row: InstalledBrowserExtensionRow = {
   },
 };
 const empty = { rows: [], coverage: 'available' } as const;
+const emptyAccountFamily = { ...empty, appliesToScope: true };
 
 it('gives Installed browser extensions their own section, with refusing Machines as partial coverage beside the rows', async () => {
   // One Machine answered; another refused as unavailable. The answered row shows; the refusal is coverage, not a hidden list.
@@ -62,6 +63,8 @@ it('gives Installed browser extensions their own section, with refusing Machines
       provider: empty,
       plugin: empty,
       software: empty,
+      theme: emptyAccountFamily,
+      asset: emptyAccountFamily,
     },
     operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: empty },
     rows: [row],
@@ -105,7 +108,7 @@ it('says an empty browser-extensions section holds nothing yet and leads to the 
     continuation: () => {},
   };
   const inventory = {
-    families: { app: empty, browserExtension, mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
+    families: { app: empty, browserExtension, mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty, theme: emptyAccountFamily, asset: emptyAccountFamily },
     operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: empty },
     rows: [], coverage: 'partial', loading: false, attention: [], noticeSource: null,
   } as unknown as ManagedInventoryView; // Shape-only fixture, as above.

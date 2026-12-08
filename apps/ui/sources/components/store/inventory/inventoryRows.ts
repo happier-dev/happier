@@ -1,3 +1,4 @@
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { getResolvedAgentCatalogEntries, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { createAgentSettingsRoute, createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
@@ -147,8 +148,13 @@ export function presentInventoryRow(row: InstalledRow, input: StoreInstalledInpu
     let machines: readonly MachineAdministrationTargetV1[] | null = input.machine ? [input.machine] : null;
     // A scoped row was admitted by the native Project/reach owner. All does not infer Projects from checkouts.
     const projects = row.kind === 'app' || row.kind === 'configuredBackup' ? row.projectKeys : input.projectKey ? [input.projectKey] : row.kind === 'provider' || row.kind === 'plugin' || row.kind === 'theme'
-        || row.kind === 'agent' && row.subject === 'definition' ? [] : null;
+        || row.kind === 'asset' || row.kind === 'agent' && row.subject === 'definition' ? [] : null;
     switch (row.kind) {
+        case 'asset':
+            title = row.title;
+            href = artifactViewRoute(row.packId);
+            machines = [];
+            break;
         case 'theme':
             title = row.native.entries.map(entry => entry.name).join(' · ');
             context = [...new Set(row.native.entries.map(entry => entry.mode))]

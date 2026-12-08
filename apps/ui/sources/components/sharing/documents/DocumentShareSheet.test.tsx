@@ -1375,11 +1375,14 @@ describe('DocumentShareSheet', () => {
     it('freezes the saved Workflow into Store review only when Community Index is enabled', async () => {
         vi.useRealTimers();
         const memberId = 'c0c74514-493d-43e9-9b9d-9f247468a2cb';
-        host.approvalArtifacts.set(memberId, storedArtifact(memberId, {
-            header: { ...WORKFLOW_DOCUMENT.header, definitionId: memberId, metadata: { title: 'Linked steps' } },
-            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {},
-                blocks: [{ kind: 'step', id: 'linked', document: { text: 'Write linked steps', references: [], attachments: [] } }] } }),
-        }));
+        host.approvalArtifacts.set(memberId, {
+            ...storedArtifact(memberId, {
+                header: { ...WORKFLOW_DOCUMENT.header, definitionId: memberId, metadata: { title: 'Linked steps' } },
+                body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {},
+                    blocks: [{ kind: 'step', id: 'linked', document: { text: 'Write linked steps', references: [], attachments: [] } }] } }),
+            }),
+            access: 'owner',
+        });
         host.document = { header: { ...WORKFLOW_DOCUMENT.header, definitionId: LINKED_WORKFLOW_ID }, body: JSON.stringify({
             kind: 'workflow-definition.v1', definition: { version: 1, defaults: { roleId: 'publisher-role' },
                 blocks: [{ kind: 'step', id: 'summarize', document: { text: 'Write a summary', references: [], attachments: [] } },

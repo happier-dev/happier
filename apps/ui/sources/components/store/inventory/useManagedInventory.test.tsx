@@ -59,6 +59,40 @@ it('lists one Account theme listing from its held face headers and never relabel
     } finally { await hook.unmount(); }
 });
 
+it('includes an installed asset pack in its Account inventory section and opens its artifact', async () => {
+    const { ManagedInventorySections } = await import('./ManagedInventorySections');
+    const { artifactViewRoute } = await import('@/components/artifacts/artifactViewRoute');
+    const home = await account.restore({ serverIdentityId: 'srv_inventory_assets', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const pack = createPlainArtifactHttpFixture({
+        id: 'pack-1', sourceServerId: scope.serverId, ownerAccountId: scope.accountId, access: 'owner',
+        isDecrypted: true, title: 'Crew Emoji', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0,
+        rawHeader: { kind: 'asset_pack.v1', title: 'Crew Emoji' },
+    }, scope.accountId);
+    account.home.artifacts(home.serverId).replaceStoredRow(pack);
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
+        await createArtifactListHttpResponse(new URL(request.url), [pack]).json(),
+    }) });
+    const input = { scope, machine: null, projectKey: null };
+    type SectionsState = Parameters<React.ComponentProps<typeof ManagedInventorySections>['children']>[0];
+    const observe = vi.fn<(state: SectionsState) => void>();
+    function InstalledAssets() {
+        const inventory = useManagedInventory({ ...input, presented: true, kinds: ['asset'] });
+        return <ManagedInventorySections inventory={inventory} input={input} groupBy="kind" openKey={null} onOpenChange={() => {}}>
+            {state => { observe(state); return null; }}
+        </ManagedInventorySections>;
+    }
+    await renderScreen(<Boundary><InstalledAssets /></Boundary>);
+    await vi.waitFor(() => {
+        const state = observe.mock.lastCall?.[0];
+        expect(state?.rows).toMatchObject([{ kind: 'asset', packId: 'pack-1', scope }]);
+        expect(state?.families).toContainEqual(expect.objectContaining({ kind: 'asset', result: expect.objectContaining({ coverage: 'available' }) }));
+        expect(state?.presentations.get(state.rows[0]!.key)).toMatchObject({
+            home: { href: artifactViewRoute('pack-1'), scope }, facts: { title: 'Crew Emoji' }, machines: [], projects: [],
+        });
+    });
+});
+
 it('shares one admission across Installed and reports every cold family as loading until credentials settle', async () => {
     const home = await account.restore({ serverIdentityId: 'srv_inventory_cold', machines: [] });
     const scope = storage.getState().settingsScope!;

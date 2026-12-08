@@ -110,8 +110,8 @@ export type ProvidersActionInputById = {
         scope: 'account' | 'machine';
         action: 'bindSecret';
         connectionId: string;
-        credentialSlotId: string;
         savedSecretId: null | string;
+        credentialSlotId: string;
         machineId?: string | undefined;
     };
     readonly "providers.models.list": {

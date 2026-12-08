@@ -172,14 +172,15 @@ export function StoreListingController(props: Readonly<{
         return children(href ? { kind: 'continuation', href } : { kind: 'unavailable' });
     }
     const key = JSON.stringify([reference.kind, reference.sourceId, reference.itemId, reference.version ?? null]);
-    switch (reference.kind) {
+    const kind = reference.kind;
+    switch (kind) {
         case 'theme': return <StoreThemeListingController key={key} listing={reference}>
             {view => children({ kind: 'theme', view })}</StoreThemeListingController>;
         case 'designTemplate':
         case 'designSystem':
         case 'workflow':
-        case 'asset': return <StoreArtifactListing key={key} kind={reference.kind} reference={reference}>
-            {state => children({ kind: reference.kind, ...state })}</StoreArtifactListing>;
+        case 'asset': return <StoreArtifactListing key={key} kind={kind} reference={reference}>
+            {state => children({ kind, ...state })}</StoreArtifactListing>;
         case 'starter': return <StoreStarterListing key={key} reference={reference}>
             {state => children({ kind: 'starter', ...state })}</StoreStarterListing>;
         case 'browserExtension': return <StoreBrowserExtensionListing key={key} reference={reference}>
