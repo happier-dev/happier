@@ -64,7 +64,7 @@ export function MachineAddSheetContent(props: MachineAddSheetProps) {
       flow={flow}
       purpose={props.purpose}
       canCreate={creationEnabled === true}
-      setChrome={props.setChrome}
+      setChrome={setChrome}
       onClose={onClose}
       onUseMachine={useMachine}
       onCreate={createConfiguration ? create : undefined}

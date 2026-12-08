@@ -10,6 +10,7 @@ import {
 
 import { HomePairingPanel } from '@/components/auth/pairing/HomePairingPanel';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
+import { ONE_OFF_FLOW_STEP_COUNT } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { RemoteSshChecklistPromptCard } from '@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistPromptCard';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -443,13 +444,14 @@ export function MachineAddFlowSheet(
         <WizardStepDots
           kind="flow"
           currentStepIndex={MACHINE_ADD_FLOW_STEPS.indexOf(step)}
-          stepCount={MACHINE_ADD_FLOW_STEPS.length}
+          // Create one continues into the one-off flow's two steps: from here it is a three-step flow.
+          stepCount={chosen === 'create' ? 1 + ONE_OFF_FLOW_STEP_COUNT : MACHINE_ADD_FLOW_STEPS.length}
         />
       ),
       footer,
       ...(flowBack ? { back: flowBack } : {}),
     });
-  }, [flowBack, footer, setChrome, step, subtitle, title]);
+  }, [flowBack, footer, setChrome, step, subtitle, title, chosen]);
 
   if (step === 'which') {
     return (

@@ -279,6 +279,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             canSetUpHere: placement.available && !placement.requiresController
                 && (readiness.canConfigure || readiness.kind === 'unavailable' || repairAction !== undefined),
             ...(readiness.kind !== 'ready' ? { needsSetup: true as const } : {}),
+            ...(outcome ? { readiness: readiness.kind } : {}),
+            ...(placement.requiresController ? { requiresController: true as const } : {}),
             ...(readiness.homeUnreachable ? { homeUnreachable: true as const } : {}),
             ...(readiness.repair ? { repairAction: readiness.repair.action,
                 ...(readiness.repair.setupSources ? { setupSources: readiness.repair.setupSources } : {}) } : {}),

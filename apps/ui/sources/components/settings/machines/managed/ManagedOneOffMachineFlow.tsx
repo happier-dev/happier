@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import type { ManagedMachineConfigurationRequest } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -14,22 +15,32 @@ import {
   MachineProvisionerPicker,
   type ManagedProvisionerSelection,
 } from './MachineProvisionerPicker';
-import { ManagedMachineConfigurationView } from './ManagedMachineConfigurationView';
+import { ManagedMachineConfigurationView, managedFlowIsForSession } from './ManagedMachineConfigurationView';
+import type { ManagedControllerDraftSelection } from './useManagedControllerScope';
 
 /** The one-off flow's two steps (lab machine-pick-1204 o-1 / o-2): where it runs, then only what has no default. */
 const ONE_OFF_STEPS = ['where', 'start'] as const;
+/** How many steps the flow adds to a host flow that continues into it (Connect a machine's "Create one"). */
+export const ONE_OFF_FLOW_STEP_COUNT = ONE_OFF_STEPS.length;
+
+/** Settings creates immediately; a composer instead consumes the reviewed draft on Send. */
+export type ManagedMachineFlowRequest = Omit<ManagedMachineConfigurationRequest, 'onUse'> & {
+  onUse?: ManagedMachineUse;
+  createOnUse?: boolean;
+  draftControllerSelection?: ManagedControllerDraftSelection;
+};
 
 /**
  * Opens the one-off flow as its own sheet, top-placed like every flow sheet (FLOW-GRAMMAR 2026-12-04: y≈40 at 1440×900),
  * so its head stays put between steps.
  */
-export function presentManagedOneOffMachineFlow(request: ManagedMachineConfigurationRequest): void {
+export function presentManagedOneOffMachineFlow(request: ManagedMachineFlowRequest): void {
   Modal.show({ component: ManagedOneOffMachineFlowModal, props: request, webPlacement: 'top' });
 }
 
 /** The one-off machine flow as its own modal: New Session's "One-off machine…" and a preset's review. */
 export function ManagedOneOffMachineFlowModal(
-  props: CustomModalInjectedProps & ManagedMachineConfigurationRequest,
+  props: CustomModalInjectedProps & ManagedMachineFlowRequest,
 ) {
   return <ManagedOneOffMachineFlow {...props} />;
 }
@@ -41,10 +52,10 @@ export function ManagedOneOffMachineFlowModal(
  * A preset already says where, so it opens on step two alone.
  */
 export function ManagedOneOffMachineFlow(
-  props: ManagedMachineConfigurationRequest &
+  props: ManagedMachineFlowRequest &
     Readonly<{
       onClose: () => void;
-      /** An enclosing flow's previous step, before choosing a provider. */
+      /** An enclosing flow's previous step, before choosing a provider: its one step counts in the dots. */
       onBack?: () => void;
       /** The modal's chrome; a host sheet that presents the flow in place passes none and keeps its own. */
       setChrome?: CustomModalInjectedProps['setChrome'];
@@ -65,7 +76,7 @@ export function ManagedOneOffMachineFlow(
   const use: ManagedMachineUse = (draft, options) => {
     if (!binding?.isCurrent() || binding.accountId !== props.accountId) return;
     props.onClose();
-    props.onUse(draft, options);
+    props.onUse?.(draft, options);
   };
   const [selected, setSelected] =
     React.useState<ManagedProvisionerSelection | null>(() =>
@@ -110,8 +121,11 @@ export function ManagedOneOffMachineFlow(
     current?.title === title && current.subtitle === subtitle ? current : { title, subtitle }), []);
   const { setChrome } = props;
   const step: (typeof ONE_OFF_STEPS)[number] = selected ? 'start' : 'where';
+  // Continued from Connect a machine, its "Which machine should join?" is step one of three.
+  const leadingSteps = props.onBack ? 1 : 0;
   // A preset already says where: it is the flow's only step, so it has no dots and no Back.
-  const stepCount = props.preset ? 1 : ONE_OFF_STEPS.length;
+  const stepCount = props.preset ? 1 : leadingSteps + ONE_OFF_STEPS.length;
+  const forSession = managedFlowIsForSession(props);
   // The chrome merges what each step sets: a step without Back clears the last one's first.
   const hadBack = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -124,14 +138,14 @@ export function ManagedOneOffMachineFlow(
       screenKey: step,
       title:
         step === 'where'
-          ? t('managedOneOff.whereTitle')
+          ? t(forSession ? 'managedOneOff.whereTitle' : 'managedOneOff.whereTitleMachine')
           : (heading?.title ?? t('managedMachines.picker.newMachine')),
       subtitle:
         step === 'where'
-          ? t('managedOneOff.whereSubtitle')
+          ? t(forSession ? 'managedOneOff.whereSubtitle' : 'managedOneOff.whereSubtitleMachine')
           : heading?.subtitle ?? (props.startsSession
             ? t('managedOneOff.startSubtitleSend')
-            : t('managedOneOff.startSubtitle')),
+            : t(forSession ? 'managedOneOff.startSubtitle' : 'managedOneOff.startSubtitleMachine')),
       dimensions: { size: 'md' },
       phonePresentation: 'sheet',
       scrollHost: 'bounded',
@@ -141,15 +155,23 @@ export function ManagedOneOffMachineFlow(
         stepCount > 1 ? (
           <WizardStepDots
             kind="flow"
-            currentStepIndex={ONE_OFF_STEPS.indexOf(step)}
+            currentStepIndex={leadingSteps + ONE_OFF_STEPS.indexOf(step)}
             stepCount={stepCount}
           />
         ) : undefined,
       footer,
       ...(back ? { back } : {}),
     });
-  }, [setChrome, step, stepCount, heading, props.startsSession, footer, back]);
+  }, [setChrome, step, stepCount, leadingSteps, forSession, heading, props.startsSession, footer, back]);
   const gutter = useFlowSheetGutterPx();
+  // A kind only one of your machines can run, with none connected: the step offers Connect a machine. Inside Connect a
+  // machine that is its first step; elsewhere this sheet gives way to that one.
+  const { onBack, serverId } = props;
+  const connectMachine = React.useCallback(() => {
+    if (onBack) { onBack(); return; }
+    closeRef.current();
+    presentMachineAddSheet({ serverId, purpose: 'machine', onUseMachine: () => {} });
+  }, [onBack, serverId]);
   const flow = React.useMemo(
     () =>
       setChrome
@@ -177,7 +199,8 @@ export function ManagedOneOffMachineFlow(
               initialArchiveEffect: props.initialConfiguration?.archiveEffect,
             }
           : {})}
-        onUse={use}
+        onUse={props.onUse ? use : undefined}
+        createOnUse={props.createOnUse}
         startsSession={props.startsSession}
         {...(props.creationScope ? { creationScope: props.creationScope } : {})}
         allowPrewarm={props.allowPrewarm}
@@ -185,6 +208,7 @@ export function ManagedOneOffMachineFlow(
           ? {
               sheetFooter: setStartFooter,
               flowHeading,
+              onConnectMachine: connectMachine,
             }
           : {})}
       />
@@ -198,6 +222,7 @@ export function ManagedOneOffMachineFlow(
         <View style={flow ? { paddingHorizontal: gutter } : undefined}>
           <MachineProvisionerPicker
             serverId={props.serverId}
+            draftControllerSelection={props.draftControllerSelection}
             onSelectProvisioner={choose}
             flow={flow}
           />

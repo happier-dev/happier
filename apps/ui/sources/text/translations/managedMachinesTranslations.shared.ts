@@ -7,6 +7,8 @@ import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/ma
  */
 /** "Server" reads "server" mid-sentence; an acronym ("VM") keeps its capitals. */
 const lowerKind = (kind: string): string => (kind === kind.toLocaleUpperCase('en') ? kind : kind.toLocaleLowerCase('en'));
+/** "an E2B", "an SSH remote host": a vowel, or an acronym spelled from a letter whose name starts with one. */
+const indefiniteArticle = (word: string): string => (/^[aeiou]/i.test(word) || /^[FHLMNRSX][A-Z0-9]/.test(word) ? 'an' : 'a');
 
 export const managedMachinesEn = {
     managedRetention: {
@@ -1053,7 +1055,7 @@ export const managedMachinesEn = {
         isolationLink: "Isolation",
         isolationAfter: "instead.",
         nothingCreated: "Nothing is created until you start",
-        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Start ${/^[aeiou]/i.test(provider) ? 'an' : 'a'} ${provider} ${lowerKind(kind)}`,
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Start ${indefiniteArticle(provider)} ${provider} ${lowerKind(kind)}`,
         startSubtitleSend: "Your message sends as soon as it’s ready.",
         startSubtitle: "It starts when you send your first message.",
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Start in ${provider} ${lowerKind(kind)}`,
@@ -1068,7 +1070,7 @@ export const managedMachinesEn = {
         savePreset: "Also save as a preset",
         savePresetHint: "next time it’s one press",
         savePresetHintChecked: ({ name }: { name: string }) => `“${name}”, for next time`,
-        addAccount: ({ service }: { service: string }) => `Add a ${service} account…`,
+        addAccount: ({ service }: { service: string }) => `Add ${indefiniteArticle(service)} ${service} account…`,
         connectFirst: ({ provider }: { provider: string }) => `Connect ${provider} to see what you can create`,
         connectFirstHint: ({ provider }: { provider: string }) => `Sign in once; every ${provider} sandbox and preset uses it.`,
         connectToStart: ({ provider }: { provider: string }) => `Connect ${provider} to start`,
@@ -1076,6 +1078,14 @@ export const managedMachinesEn = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} bills ${account} directly`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} bills you directly.`,
         cloudPending: ({ home }: { home: string }) => `${home} can’t start one-off machines yet`,
+        whereTitleMachine: "Where should the new machine run?",
+        whereSubtitleMachine: "It joins your machines, ready for any Session.",
+        startSubtitleMachine: "Start creates it and adds it to your machines.",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `Start ${lowerKind(kind)}` : 'Start machine'),
+        afterYouChooseAccount: "After you choose an account",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} runs from one of your machines`,
+        needsMachineReason: "Connect a machine first; Happier starts it from there.",
+        connectMachine: "Connect a machine",
     },
 };
 

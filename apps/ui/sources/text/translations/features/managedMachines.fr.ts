@@ -1067,5 +1067,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} facture directement ${account}`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} vous facture directement.`,
         cloudPending: ({ home }: { home: string }) => `${home} ne peut pas encore démarrer de machines ponctuelles`,
+        whereTitleMachine: "Où la nouvelle machine doit-elle s’exécuter ?",
+        whereSubtitleMachine: "Elle rejoint tes machines, prête pour n’importe quelle Session.",
+        startSubtitleMachine: "Démarrer la crée et l’ajoute à tes machines.",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `Démarrer ${kind.toLocaleLowerCase('fr')}` : 'Démarrer la machine'),
+        afterYouChooseAccount: "Après le choix d’un compte",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} s’exécute depuis une de tes machines`,
+        needsMachineReason: "Connecte d’abord une machine ; Happier le démarre depuis celle-ci.",
+        connectMachine: "Connecter une machine",
     },
 };

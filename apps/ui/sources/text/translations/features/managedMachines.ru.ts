@@ -1068,5 +1068,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} выставляет счёт ${account} напрямую`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} выставляет счёт вам напрямую.`,
         cloudPending: ({ home }: { home: string }) => `${home} пока не может запускать разовые машины`,
+        whereTitleMachine: "Где запустить новую машину?",
+        whereSubtitleMachine: "Она появится среди ваших машин и подойдёт для любой Session.",
+        startSubtitleMachine: "Запуск создаёт её и добавляет к вашим машинам.",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `Запустить: ${kind.toLocaleLowerCase('ru')}` : 'Запустить машину'),
+        afterYouChooseAccount: "После выбора аккаунта",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} работает с одной из ваших машин`,
+        needsMachineReason: "Сначала подключите машину; Happier запустит это с неё.",
+        connectMachine: "Подключить машину",
     },
 };

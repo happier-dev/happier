@@ -103,8 +103,35 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(shown()).toHaveLength(6);
   });
 
+  it('leads with kinds you connected, then kinds this device can connect, then kinds that need the app, catalog order within each (REREVIEW-E-1208 #1)', async () => {
+    const needsApp = (id: string) => card(id, {
+      needsSetup: true,
+      status: { tone: 'none', label: 'Needs the app' },
+      action: { kind: 'handoff', label: 'Get the app', onPress: vi.fn() },
+    });
+    // Connected, with one more step its own (a Vercel project): still a kind the person has, so it leads.
+    const connected = card('vercel', { needsSetup: true, readiness: 'needsSetup', status: { tone: 'attention', label: 'Needs setup' } });
+    // A kind only one of your machines can run, with none there, can't go on from here either.
+    const needsMachine = (id: string) => card(id, { needsSetup: true, requiresController: true, status: { tone: 'none', label: '' } });
+    const cloud = [needsApp('agent37'), needsApp('boat'), needsApp('crabbox'), needsMachine('cua'), needsAccount('daytona'),
+      needsApp('digitalocean'), needsAccount('e2b'), needsMachine('modal'), needsAccount('upstash'), connected];
+    const { screen } = await renderTiles(cloud);
+    const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const order = () => screen.tree.findAllByType(SelectionTiles).find((node) => node.props.testIdPrefix === `${TID}.cloud`)!
+      .props.options.map((option: { id: string }) => option.id);
+    expect(order()).toEqual(['vercel', 'daytona', 'e2b', 'upstash', 'agent37', 'boat']);
+  });
+
+  it('never folds a connected kind behind "+N more"', async () => {
+    const connected = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => card(id));
+    const { screen } = await renderTiles([...connected, needsAccount('x'), needsAccount('y')]);
+    for (const entry of connected) expect(screen.findByTestId(`${TID}.cloud.${entry.id}`)).not.toBeNull();
+    expect(screen.findByTestId(`${TID}.cloud.x`)).toBeNull();
+    expect(screen.findByTestId(`${TID}.cloud.more`)?.props.accessibilityLabel).toBe(t('managedOneOff.more', { count: 2 }));
+  });
+
   it('keeps a chosen kind in view when the rest fold away', async () => {
-    const cloud = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => card(id));
+    const cloud = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(needsAccount);
     const { screen } = await renderTiles(cloud, 'g');
     expect(screen.findByTestId(`${TID}.cloud.g`)).not.toBeNull();
     expect(screen.findByTestId(`${TID}.cloud.f`)).toBeNull();

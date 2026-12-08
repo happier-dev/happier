@@ -1067,5 +1067,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} factura directament a ${account}`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} et factura directament.`,
         cloudPending: ({ home }: { home: string }) => `${home} encara no pot iniciar màquines puntuals`,
+        whereTitleMachine: "On s’ha d’executar la nova màquina?",
+        whereSubtitleMachine: "S’afegeix a les teves màquines, a punt per a qualsevol Session.",
+        startSubtitleMachine: "Iniciar-la la crea i l’afegeix a les teves màquines.",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `Inicia ${kind.toLocaleLowerCase('ca')}` : 'Inicia la màquina'),
+        afterYouChooseAccount: "Quan triïs un compte",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} s’executa des d’una de les teves màquines`,
+        needsMachineReason: "Connecta primer una màquina; Happier l’inicia des d’allà.",
+        connectMachine: "Connecta una màquina",
     },
 };

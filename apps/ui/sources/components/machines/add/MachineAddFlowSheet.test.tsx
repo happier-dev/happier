@@ -120,6 +120,32 @@ describe('Connect a machine, as a flow sheet', () => {
     expect(screen.findAllByTestId('machine-add-sheet.choice:create').length).toBeGreaterThan(0);
     await screen.unmount();
   });
+  it('counts Create one as one three-step flow: the ways, then where it runs, then starting it (REREVIEW-E-1208 #7)', async () => {
+    const { screen, chrome } = await renderSheet({ create: true });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:create');
+    await waitForHomeGovernance(() => expect(chrome().headerTop).toMatchObject({ props: { currentStepIndex: 0, stepCount: 3 } }));
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => expect(chrome()).toMatchObject({ screenKey: 'where' }));
+    expect(chrome().headerTop).toMatchObject({ props: { currentStepIndex: 1, stepCount: 3 } });
+    await screen.unmount();
+  });
+  it('asks where the new machine runs, not a Session, when Settings opens the flow (REREVIEW-E-1208 #5)', async () => {
+    const serverId = await harness.addHome({ name: 'fathom', serverUrl: 'https://fathom-settings.example',
+      serverIdentityId: 'srv_fathom_settings', accountId: 'owner' });
+    const { ManagedOneOffMachineFlow } = await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow');
+    const chromes: Card[] = [];
+    const screen = await renderScreen(
+      <ModalChromeHost onChrome={(chrome) => { if (chrome?.kind === 'card') chromes.push(chrome); }}>
+        {(setChrome) => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner" startsSession={false}
+          setChrome={setChrome} onClose={vi.fn()} />}
+      </ModalChromeHost>,
+    );
+    await waitForHomeGovernance(() => expect(chromes.at(-1)).toMatchObject({ screenKey: 'where' }));
+    expect(chromes.at(-1)).toMatchObject({
+      title: t('managedOneOff.whereTitleMachine'), subtitle: t('managedOneOff.whereSubtitleMachine'),
+    });
+    await screen.unmount();
+  });
   it('asks which machine should join, and the chosen way opens its fields in place', async () => {
     const { screen, chrome } = await renderSheet();
     await waitForHomeGovernance(() =>

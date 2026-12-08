@@ -1067,5 +1067,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} 直接向 ${account} 收费`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} 直接向你收费。`,
         cloudPending: ({ home }: { home: string }) => `${home} 暂时还不能启动一次性机器`,
+        whereTitleMachine: "新机器在哪里运行？",
+        whereSubtitleMachine: "它会加入你的机器，可用于任何 Session。",
+        startSubtitleMachine: "启动后会创建它并加入你的机器。",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `启动${kind}` : '启动机器'),
+        afterYouChooseAccount: "选择账户后可选",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} 通过你的一台机器运行`,
+        needsMachineReason: "请先连接一台机器；Happier 会从那里启动它。",
+        connectMachine: "连接机器",
     },
 };

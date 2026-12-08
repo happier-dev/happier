@@ -116,8 +116,8 @@ import { ConnectedServiceMark } from '../../connectedServices/ConnectedServiceMa
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierTextField } from '@happier-dev/plugin-ui/presentation';
-import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
+import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPageRowFieldLayoutContext, HappierPressable, HappierTextField, type HappierPageRowFieldLayout } from '@happier-dev/plugin-ui/presentation';
+import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, type AlwaysOnOffer, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 import { useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -143,6 +143,8 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * this heading instead of a page header, and `onCancel` is the step's Back.
      */
     flowHeading?: (heading: string, subtitle?: string) => void;
+    /** A flow step for a kind only one of your machines can run, with none connected, leads here instead of a form. */
+    onConnectMachine?: () => void;
     /** Isolation asks the selected launch's canonical declaration for local hosting. */
     sessionPlacement?: 'controller-local';
     /** Exact caller-supplied native query; never inferred from the viewing device's filesystem. */
@@ -176,6 +178,15 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
 }>;
 /** A flow field held until its account is connected says when it opens (lab o-2none). */
 const awaitsAccountReading = () => ({ reading: t('managedOneOff.afterYouConnect') });
+/**
+ * Whether the one-off flow was opened for a Session (the composer hands the reviewed machine back), rather than from
+ * Settings, which creates the machine itself: the flow's copy then names the machine, not a Session (REREVIEW-E-1208 #5).
+ */
+export function managedFlowIsForSession(request: Readonly<{ onUse?: unknown; createOnUse?: boolean }>): boolean {
+    return request.onUse !== undefined && !request.createOnUse;
+}
+/** Once an account is connected the field waits on choosing one, and says so (REREVIEW-E-1208 #4). */
+const awaitsAccountChoiceReading = () => ({ reading: t('managedOneOff.afterYouChooseAccount') });
 function blockedCreation<Reason extends string>(reason: Reason, message: string) {
     return { kind: 'disabled', reason, message } as const;
 }
@@ -513,6 +524,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
     }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
+    // "Managed from" offers the Home only for a kind a hosted controller can start (its declaration says so) and only
+    // when the Home offers Always-On; otherwise that choice could never start it (REREVIEW-E-1208 #3).
+    const flowHomeOffer = useAlwaysOnOffer(homeName, { enabled: !!flowHeading && !props.presetOnly && provisioner?.descriptor.hostedController === true });
+    // None of your machines can run it and the Home can't start it: the step says so once and leads to Connect a machine.
+    const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !accountAcquire && !pooledDraft
+        && !delegatedPreset && scope.machineList === 'settled' && !scope.hasCandidates && flowHomeOffer.kind === 'unavailable';
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
     const teamWritable = !teamId && preset?.owner.kind !== 'team' && (!preset || preset.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId)
@@ -751,6 +768,31 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 credentials: [...(current.credentials ?? []), createManagedCredentialSelectionV1(entry.purpose, parsed.data)] }, catalogProvisioner)));
     }, [props.presetOnly, props.initialConnectPurpose, catalogCurrent, draft, catalogProvisioner, catalogController,
         credentialAccounts.loading, credentialAccounts.resolved, credentialAccounts.accounts]);
+    // A flow step chooses the only connected account a purpose has for you (lab o-2, REREVIEW-E-1208 #4); with several,
+    // or one that is signed out, the person chooses. Once per purpose: what they change afterwards stays theirs.
+    const preselectedPurposes = React.useRef(new Set<string>());
+    React.useEffect(() => {
+        if (!flowHeading || props.presetOnly || !catalogCurrent || !draft || !catalogProvisioner || !requiredCredentialPurposes) return;
+        if (credentialAccounts.loading && !credentialAccounts.resolved) return;
+        const picks = requiredCredentialPurposes.flatMap(entry => {
+            const key = qualifiedPurposeKey(entry.purpose);
+            if (entry.options.length !== 1 || preselectedPurposes.current.has(key)
+                || draft.credentials?.some(credential => qualifiedPurposeKey(credential.purpose) === key)) return [];
+            const value = entry.options[0]!.value;
+            const ref = 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
+            const account = ref ? credentialAccounts.accounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, ref)) : undefined;
+            const status = parseDisplayableCredentialHealthStatus(account?.status);
+            const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
+            if (!parsed.success || status !== null && isConnectedAccountSignedOut(status)) return [];
+            preselectedPurposes.current.add(key);
+            return [createManagedCredentialSelectionV1(entry.purpose, parsed.data)];
+        });
+        if (picks.length === 0) return;
+        setDraft(current => current ? setManagedConfiguratorCredentials(current, managedConfiguratorCredentialSelections({
+            credentials: [...(current.credentials ?? []).filter(credential => !picks.some(pick =>
+                qualifiedPurposeKey(pick.purpose) === qualifiedPurposeKey(credential.purpose))), ...picks] }, catalogProvisioner)) : current);
+    }, [flowHeading, props.presetOnly, catalogCurrent, draft, catalogProvisioner, requiredCredentialPurposes,
+        credentialAccounts.loading, credentialAccounts.resolved, credentialAccounts.accounts]);
     // The chooser and receipt consume the same Account names, rather than native option placeholders.
     const credentialFields = React.useMemo(() => resolveEffectiveActionInputFields({ inputHints: { fields: (credentialPurposes ?? []).flatMap(({ purpose, options }, index) => options.length === 0 ? [] : [{
         path: String(index), title: purposeAccountTitle(purpose.purpose) ?? t('managedMachines.receipt.account'), widget: 'select' as const,
@@ -829,6 +871,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : (!delegatedPreset && !catalogCurrent) || !catalogProvisioner ? blockedCreation('provisionerUnavailable', t('managedMachines.providers.unavailable'))
         : accountCredentialFirst && credentialStep ? blockedCreation(credentialStep, credentialReason)
         : needsApp ? blockedCreation('needsApp', t('managedMachines.add.status.needsApp'))
+        : needsMachine ? blockedCreation('needsMachine', t('managedOneOff.needsMachine', { provider: title }))
         : requiresControllerSelection ? blockedCreation('chooseController', t('managedMachines.add.chooseController'))
         : accountHostUnreadable ? blockedCreation('hostUnavailable', t('common.unavailable'))
         : accountHostPending ? blockedCreation('hostPending', t('managedMachines.options.loading', { provider: title }))
@@ -1126,7 +1169,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(props.startsSession ? { footnote: t('managedOneOff.messageNotSent') } : {}) }
         : { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
             // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
-            : props.flowHeading && !props.presetOnly ? provisioner?.descriptor.kindTitle
+            : props.flowHeading && !props.presetOnly ? !managedFlowIsForSession(props)
+                // From Settings there is no Session to start in: Start names the machine (REREVIEW-E-1208 #5).
+                ? t('managedOneOff.startPrimaryMachine', { kind: provisioner?.descriptor.kindTitle
+                    ? localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) : '' })
+                : provisioner?.descriptor.kindTitle
                 ? t('managedOneOff.startPrimary', { provider: title, kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) })
                 : t('managedOneOff.startPrimaryOn', { provider: title })
             : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
@@ -1140,6 +1187,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
                 : flowHostedPending ? { footnote: t('managedOneOff.cloudPending', { home: homeName }) }
+                // The step itself says it needs one of your machines; the footer doesn't say it again.
+                : needsMachine ? {}
                 : !creationUnavailableReason && flowSavesPreset && saveUnavailableReason ? { footnote: saveUnavailableReason }
                 : creationUnavailableReason ?? (billingFootnote || accountSignInLine)
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
@@ -1519,7 +1568,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
         return field.description || wide ? <ManagedFlowWideField key={`launch:${field.path}`}>{cell}</ManagedFlowWideField> : cell;
     };
-    const flowStepBody = props.flowHeading && draft && !props.presetOnly ? (() => {
+    const flowStepBody = needsMachine && props.onConnectMachine
+        // None of your machines can run it: the step is that one field, saying so and leading to Connect a machine.
+        ? <ManagedFlowNeedsMachine provider={title} onConnect={props.onConnectMachine} />
+        : props.flowHeading && draft && !props.presetOnly ? (() => {
         const credentialEditable = !!catalogProvisioner && catalogPlacementAvailable && !busy && !preset;
         const purposeAt = (field: Readonly<{ path: string }>) => credentialPurposes?.[Number(field.path)]?.purpose.purpose;
         const serviceMark = (purpose: string | undefined) => {
@@ -1587,7 +1639,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const waitingCells = awaitsAccount && !choicesBlocked ? launchFields.filter(field => field.required && !field.description).map(field =>
             <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame="field" input={fieldInput} editable={false}
                 resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`}
-                resolveFieldWaitsOn={awaitsAccountReading} onPatch={patchLaunch} />) : [];
+                resolveFieldWaitsOn={credentialFields.length ? awaitsAccountChoiceReading : awaitsAccountReading} onPatch={patchLaunch} />) : [];
         const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(field => flowLaunchField(field)) : waitingCells)];
         const sizeCells = formSized && showLaunchFields ? sizeFields.map(field => flowLaunchField(field)) : [];
         // An image is a long path an input can't shorten: on a phone it takes the line instead of being cut mid-word
@@ -1596,7 +1648,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const locationCells = showLaunchFields ? locationEcho.map(field => flowLaunchField(field)) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
         const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
-            selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHosted} homeName={homeName}
+            selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHosted} offer={flowHomeOffer}
             disabled={busy} onHosted={setFlowHosted} />] : [];
         // Closed, it names what it holds in a few words (lab o-2 "name, network, start before Send"); the provider's
         // own advanced fields are read when it opens.
@@ -1605,9 +1657,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const identityFact = draft.enrollmentIdentity ? describeManagedEnrollmentIdentityFact(draft.enrollmentIdentity, identityDeclared) : null;
         const agentFacts = managedAgentSignInReceiptFacts(agentSignIn).flatMap(fact => fact.value === null ? []
             : [{ key: fact.id, label: fact.label, value: fact.value, testID: `managed-config.flow.fact:${fact.id}` }]);
-        const moreHint = [t('managedOneOff.moreName'), receipt.keep ? t('managedOneOff.moreKeep') : null,
-            canPrewarm ? t('managedOneOff.morePrewarm') : null]
-            .filter((part): part is string => !!part).join(', ');
+        const moreParts = [t('managedOneOff.moreName'), receipt.keep ? t('managedOneOff.moreKeep') : null,
+            canPrewarm ? t('managedOneOff.morePrewarm') : null].filter((part): part is string => !!part);
+        // A lone "name" reads like a stray label: the hint names what it holds only when that is more than the name.
+        const moreHint = moreParts.length > 1 ? moreParts.join(', ') : undefined;
+        // A failed read left nothing to choose: More settings and a preset would configure nothing (lab o-fail).
+        const nothingToConfigure = flowFailure?.during === 'read' && !showLaunchFields;
         // With the Home looking after it, the footer note says why it can't start yet (`cloudPending`); the choices the
         // Home can't read are not said again above the fields (one cause, once).
         const homeCaretaker = flowHosted && !accountAcquire;
@@ -1628,6 +1683,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {accountAcquire ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
+            {nothingToConfigure ? null : <>
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
                 <View style={flowStyles.fields}>
                 {/* The step's own grammar (lab o-2more): fields in pairs, switches as lines, facts label over value. */}
@@ -1653,6 +1709,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />
+            </>}
             {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling homeName={homeName} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}
             {errorContent}
@@ -1933,15 +1990,23 @@ function ManagedFlowFields(props: Readonly<{ cells: readonly React.ReactNode[] }
     const cells = props.cells.filter(cell => cell !== null && cell !== undefined && cell !== false);
     const rows: React.ReactNode[] = [];
     let pending: React.ReactNode = null;
-    const flush = () => { if (pending !== null) rows.push(<HappierFieldRow key={rows.length}>{[pending, null]}</HappierFieldRow>); pending = null; };
+    // A field with no partner takes the whole line, its box spanning it, rather than a desktop select's width
+    // (REREVIEW-E-1208 #9).
+    const line = (cell: React.ReactNode) => <View key={rows.length}>
+        <HappierPageRowFieldLayoutContext.Provider value={FLOW_LINE_FIELD_LAYOUT}>{cell}</HappierPageRowFieldLayoutContext.Provider>
+    </View>;
+    const flush = () => { if (pending !== null) rows.push(line(pending)); pending = null; };
     for (const cell of cells) {
-        if (React.isValidElement(cell) && cell.type === ManagedFlowWideField) { flush(); rows.push(<View key={rows.length}>{cell}</View>); }
+        if (React.isValidElement(cell) && cell.type === ManagedFlowWideField) { flush(); rows.push(line(cell)); }
         else if (pending === null) pending = cell;
         else { rows.push(<HappierFieldRow key={rows.length}>{[pending, cell]}</HappierFieldRow>); pending = null; }
     }
     flush();
     return rows.length ? <View style={flowStyles.fields}>{rows}</View> : null;
 }
+
+/** A flow field that has a line to itself: its box spans the line, as a stacked field's does. */
+const FLOW_LINE_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ maxWidthPx: null, stacked: true });
 
 /** A field with a description to read before its box: it takes its own line rather than half of one. */
 function ManagedFlowWideField(props: Readonly<{ children: React.ReactNode }>) {
@@ -1984,6 +2049,22 @@ function ManagedFlowConnectAccount(props: Readonly<{ provider: string; mark?: Re
     </ManagedFlowField>;
 }
 
+/**
+ * "Managed from" when none of your machines can run the kind: the field says so in the Account field's card (lab
+ * o-2none's grammar) and its one action is Connect a machine (REREVIEW-E-1208 #3).
+ */
+function ManagedFlowNeedsMachine(props: Readonly<{ provider: string; onConnect: () => void }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    return <ManagedFlowField label={t('managedMachines.config.managedFrom')}>
+        <HappierInlineStateRow theme={pluginTheme} placement="card" testID="managed-config.flow.needs-machine"
+            leading={<Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+            title={t('managedOneOff.needsMachine', { provider: props.provider })}
+            subtitle={t('managedOneOff.needsMachineReason')}
+            action={{ label: t('managedOneOff.connectMachine'), onPress: props.onConnect, variant: 'primary' }} />
+    </ManagedFlowField>;
+}
+
 /** One quiet fact under the fields (lab o-2 "No machine needed: …"). */
 function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string; glyph?: 'info' | 'lock' }>) {
     const { theme } = useUnistyles();
@@ -1994,7 +2075,7 @@ function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string; gly
 }
 
 /** What has a default, one press away: the caret, "More settings" and what it holds while closed (lab o-2 / o-2more). */
-function ManagedFlowMoreSettings(props: Readonly<{ hint: string; open: boolean; onToggle: (open: boolean) => void; testID: string; children: React.ReactNode }>) {
+function ManagedFlowMoreSettings(props: Readonly<{ hint?: string; open: boolean; onToggle: (open: boolean) => void; testID: string; children: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const compact = useViewportClass() === 'compact';
     return <View>
@@ -2043,11 +2124,12 @@ function ManagedFlowManagedFrom(props: Readonly<{
     selection: NonNullable<ReturnType<typeof useManagedControllerScope>['selection']>;
     controllerMachineId: string | undefined;
     hosted: boolean;
-    homeName: string;
+    /** The Home's Always-On offer, unavailable for a kind no hosted controller can start: the field then lists only machines. */
+    offer: AlwaysOnOffer;
     disabled: boolean;
     onHosted: (hosted: boolean) => void;
 }>) {
-    const offer = useAlwaysOnOffer(props.homeName);
+    const { offer } = props;
     // Each machine wears its kind (this computer, a server, another computer) from the one machine-kind glyph owner.
     const platforms = useMachineListForServerSelection(props.serverId, readMachinePlatforms);
     const thisComputer = useThisComputerMachineId();

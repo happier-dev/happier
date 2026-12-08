@@ -44,8 +44,11 @@ import { ThisComputerAgentsPane } from '@/components/machines/agents/ThisCompute
 import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMachine } from '@/sync/domains/state/storage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { MachineProvisionerPicker, type ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import { ManagedOneOffMachineFlow, type ManagedMachineFlowRequest } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -73,9 +76,27 @@ function selectMachineAddController(choice: ManagedControllerChoice): void {
     updateMachineAddFlowDraft(draft => ({ ...draft, createController: choice }));
 }
 
-function MachineAddCreate(props: React.ComponentProps<typeof MachineProvisionerPicker>) {
+function MachineAddCreateSheet(props: ManagedMachineFlowRequest & CustomModalInjectedProps) {
     const choice = useMachineAddFlowDraftSelector(draft => draft.createController);
-    return <MachineProvisionerPicker {...props} draftControllerSelection={{ choice, select: selectMachineAddController }} />;
+    return <ManagedOneOffMachineFlow {...props} draftControllerSelection={{ choice, select: selectMachineAddController }} />;
+}
+
+function useMachineAddCreate(props: Readonly<{ serverId: string; enabled: boolean; onUse?: ManagedMachineUse }>) {
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const opened = React.useRef(false);
+    const open = React.useCallback(() => {
+        if (!binding?.isCurrent()) return;
+        Modal.show({ component: MachineAddCreateSheet, webPlacement: 'top',
+            props: { serverId: props.serverId, accountId: binding.accountId, preset: null,
+                startsSession: false, onUse: props.onUse, createOnUse: Boolean(props.onUse) } });
+    }, [binding, props.serverId, props.onUse]);
+    React.useEffect(() => {
+        if (!props.enabled) { opened.current = false; return; }
+        if (opened.current || !binding) return;
+        opened.current = true;
+        open();
+    }, [binding, open, props.enabled]);
+    return open;
 }
 
 const PATH_ICON: Readonly<Record<MachineAddPathId, IconName>> = {
@@ -123,7 +144,7 @@ type MachineAddFormProps = Readonly<{
     creationServerId?: string;
     /** Once, when a machine joins (first-run onboarding advances on it). */
     onArrived?: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
-    onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
+    onUseManagedMachine?: ManagedMachineUse;
     /** `page` on a phone: push the chosen way as its own page (the route's `path`). */
     onOpenWay?: (way: MachineAddRoutePath) => void;
     /** `page` on a phone: the way this pushed page shows (the route's `path`); absent, the page lists the ways. */
@@ -167,10 +188,10 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
     const { onOpenWay } = props;
     const pushes = useMachineAddPushesWays() && props.layout === 'page' && Boolean(onOpenWay);
     const { choosePath } = flow;
-    const setUpThisComputer = React.useCallback(() => {
-        setCreating(false);
-        choosePath('thisComputer');
-    }, [choosePath, setCreating]);
+    // The sheet opens when Create one is chosen: the bar's Create segment, a phone's pushed Create page, or a link that
+    // names it. Arriving on a page that merely starts on Create one opens nothing over it (REREVIEW-E-1208 #6).
+    const openCreate = useMachineAddCreate({ serverId: props.creationServerId ?? flow.serverId,
+        enabled: showCreate && props.openedWay === 'create', onUse: props.onUseManagedMachine });
     const openWay = React.useCallback((way: MachineAddRoutePath) => {
         if (way === 'create') setCreating(true);
         else { setCreating(false); choosePath(way); }
@@ -188,8 +209,9 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
 
     // The bar names ways in only (lab af-add): which computer runs a computer-created VM is the picker's
     // to say, on that section, and Account-created machines name none.
+    const createPane = <ItemGroup surface="none"><RoundButton title={t('managedMachines.add.createPath')} onPress={openCreate} /></ItemGroup>;
     const pane = showCreate || active === null
-        ? <MachineAddCreate serverId={props.creationServerId ?? flow.serverId} onSetUpThisComputer={setUpThisComputer} onSelectProvisioner={props.onSelectProvisioner} />
+        ? createPane
         : <MachineAddPane flow={flow} pathId={active} onPage={props.layout === 'page'} testID={`${props.testID}.pane`} onStartSession={props.onStartSession} />;
     const poolFoot = props.onNewPool ? (
         <Text style={styles.foot}>
@@ -218,7 +240,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
     if (pushes) {
         const opened = props.openedWay === 'create' ? (offerCreate ? 'create' : null)
             : props.openedWay && paths.some((path) => path.id === props.openedWay) ? props.openedWay : null;
-        if (opened === 'create') return <View testID={props.testID}><MachineAddCreate serverId={props.creationServerId ?? flow.serverId} onSetUpThisComputer={setUpThisComputer} onSelectProvisioner={props.onSelectProvisioner} /></View>;
+        if (opened === 'create') return <View testID={props.testID}>{createPane}</View>;
         if (opened) {
             return (
                 <View testID={props.testID}>
@@ -271,7 +293,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
                 ]}
                 activeTabId={showCreate || active === null ? 'create' : active}
                 onSelectTab={(next) => {
-                    if (next === 'create') setCreating(true);
+                    if (next === 'create') { setCreating(true); openCreate(); }
                     else { setCreating(false); flow.choosePath(next); }
                 }}
             />

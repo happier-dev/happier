@@ -1067,5 +1067,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} が ${account} に直接請求します`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} から直接請求されます。`,
         cloudPending: ({ home }: { home: string }) => `${home} はまだ単発マシンを開始できません`,
+        whereTitleMachine: "新しいマシンをどこで実行しますか？",
+        whereSubtitleMachine: "あなたのマシンに加わり、どの Session でも使えます。",
+        startSubtitleMachine: "開始すると作成され、あなたのマシンに追加されます。",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `${kind}を開始` : 'マシンを開始'),
+        afterYouChooseAccount: "アカウントを選ぶと選べます",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} はあなたのマシンのどれかから実行されます`,
+        needsMachineReason: "先にマシンを接続してください。Happier がそこから開始します。",
+        connectMachine: "マシンを接続",
     },
 };

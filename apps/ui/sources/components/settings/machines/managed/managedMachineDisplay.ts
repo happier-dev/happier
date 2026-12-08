@@ -38,6 +38,10 @@ export type ManagedProvisionerCard = Readonly<{
    * configurator may already open: a flow with a Set up step shows that step for it, never ticks it as done.
    */
   needsSetup?: true;
+  /** The readiness owner's answer for this kind, once its check has one (`needsSetup` with an account is still connected). */
+  readiness?: ManagedProvisionerReadiness['kind'];
+  /** Only one of your machines can run it, and none is there to choose yet (the placement owner's `requiresController`). */
+  requiresController?: true;
   /** What it needs is the Home's own address, not a tool: no install here can fix it (its repair sets the address). */
   homeUnreachable?: true;
   /** The state in a word or two ("Not installed"): a card's floor holds one line. */

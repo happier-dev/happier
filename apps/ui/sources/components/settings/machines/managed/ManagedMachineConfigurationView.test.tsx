@@ -403,6 +403,37 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step from Settings, names the machine it starts, not a Session, and hints More settings only with more than a name (REREVIEW-E-1208 #5, #9)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-settings.example',
+      serverIdentityId: 'srv_one_off_settings', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      startsSession={false} sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.size')).not.toBeNull());
+      // A lone "name" is not a hint: More settings says nothing more until it holds more than one thing.
+      const more = screen.tree.findAll(node => node.props.testID === 'managed-config.flow.more' && typeof node.props.onToggle === 'function');
+      expect(more.map(node => node.props.hint)).toEqual([undefined]);
+      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        expect(footerScreen.getTextContent()).toContain(t('managedOneOff.startPrimaryMachine', { kind: 'Sandbox' }));
+        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.startPrimary', { provider: sandbox.descriptor.title, kind: 'Sandbox' }));
+      } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, asks only its field pairs, with More settings and "Also save as a preset" (lab machine-pick-1204 o-2)', async () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-fields.example',
       serverIdentityId: 'srv_one_off_fields', accountId: 'owner', currentAccount: true });
@@ -535,7 +566,8 @@ describe('mounted managed configurator', () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-home.example',
       serverIdentityId: 'srv_one_off_home', accountId: 'owner', currentAccount: true });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
-    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    // The Home is offered only for a kind a hosted controller can start (REREVIEW-E-1208 #3).
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
     for (const [actionId, result] of [
       ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
       ['machines.provisioners.check', { available: false, status: 'The provider refused this size' }],
@@ -1425,6 +1457,9 @@ describe('mounted managed configurator', () => {
         title: resolveActionExecutionFailureMessage({ ok: false, errorCode: 'credential_unavailable' }, t('managedMachines.options.unavailable')),
         reason: t('managedOneOff.messageKept'), diagnosticCode: 'credential_unavailable' });
       expect(card.props.action).toBeUndefined();
+      // Nothing can be configured after a failed read: no More settings and no preset to save (lab o-fail).
+      expect(screen.findByTestId('managed-config.flow.more')).toBeNull();
+      expect(screen.findByTestId('managed-config.flow.save-preset')).toBeNull();
       // The footer offers the way on: Try again as its one primary, with what the refusal left undone beside it.
       const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
       try {
@@ -1847,6 +1882,51 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([1, 2])('as a one-off flow step with %i connected account(s), chooses the only one for you, else names the account choice it waits on (REREVIEW-E-1208 #4)', async count => {
+    runtimeHost.current = 'native';
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-vercel/src/account');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const homeId = `srv_vercel_flow_accounts_${count}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://vercel-flow-accounts-${count}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+    } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const service = { pluginId: manifest.id, localId: ACCOUNT_ID };
+    const accounts = Array.from({ length: count }, (_, index) => ({ ref: { service, accountId: `vercel-${index}` }, status: 'connected',
+      authenticationModeId: 'token', configurationReady: true, configurationRevision: `config-${index}`, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] }));
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service, accounts } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'vercel' })}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const credentialField = () => screen.tree.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+      (field: { path: string }) => node.props.resolveFieldTestID?.(field) === 'managed-config.credential:cloud-api'));
+    try {
+      await waitForHomeGovernance(() => expect(credentialField()).toBeDefined());
+      if (count === 1) {
+        await waitForHomeGovernance(() => expect(credentialField()!.props.input['0']).toMatchObject({ accountId: 'vercel-0' }));
+      } else {
+        await flushHookEffects();
+        expect(credentialField()!.props.input['0']).toBeUndefined();
+        const waiting = screen.findAllByType('Pressable').filter(node => String(node.props.accessibilityLabel ?? '')
+          .endsWith(`: ${t('managedOneOff.afterYouChooseAccount')}`));
+        expect(waiting.length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).not.toContain(t('managedOneOff.afterYouConnect'));
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('retains the selected controller for browser-blocked Account options after the runtime host settles', async () => {
     const host = createDeferred<'browser' | 'native'>();
     runtimeHost.current = host.promise;
@@ -1887,7 +1967,7 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
-  it('as a flow step that needs a controller from this browser, asks the provider nothing until one is chosen (SSH, owner 2026-12-07)', async () => {
+  it('as a flow step that needs one of your machines, with none connected, asks the provider nothing and offers Connect a machine instead of a form (SSH, owner 2026-12-07, REREVIEW-E-1208 #3)', async () => {
     runtimeHost.current = 'browser';
     const plugin = 'ssh';
     const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
@@ -1924,12 +2004,19 @@ describe('mounted managed configurator', () => {
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
     const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const onConnectMachine = vi.fn();
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(selected.contribution)}
-      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()}
+      onConnectMachine={onConnectMachine} />);
     try {
-      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.managed-from'), screen.getTextContent()).not.toBeNull());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.needs-machine'), screen.getTextContent()).not.toBeNull());
       await flushHookEffects();
+      // No machine can run it and no Home can start it: no "Managed from" choice that can't succeed, and no form.
+      expect(screen.findByTestId('managed-config.flow.managed-from')).toBeNull();
+      expect(screen.findByTestId('managed-config.flow.more')).toBeNull();
+      await screen.pressByTestIdAsync('managed-config.flow.needs-machine:action');
+      expect(onConnectMachine).toHaveBeenCalledOnce();
       // No machine is chosen to ask through: no read is sent, so no read can fail with a code.
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
@@ -1940,7 +2027,9 @@ describe('mounted managed configurator', () => {
       const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
       try {
         expect(footerScreen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
-        expect(footerScreen.getTextContent()).toContain(t('managedMachines.add.chooseController'));
+        // The step says it once: the footer doesn't repeat it or ask to choose a machine there are none of.
+        expect(footerScreen.getTextContent()).not.toContain(t('managedMachines.add.chooseController'));
+        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.needsMachineReason'));
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });

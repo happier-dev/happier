@@ -29,7 +29,7 @@ import { updateMachineAddFlowDraft } from './machineAddFlowStore';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { buildManagedMachineConfigurationRoute } from '@/components/settings/machines/managed/managedMachineConfigurationRoute';
+import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { completeMachineAddWatch } from './machineAddTaskLifetime';
 
 /**
@@ -160,6 +160,11 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
             seed: { placement: { kind: 'exactTarget', serverId: machine.serverId, machineId: machine.machineId } },
         }, lifetime);
     }, [returning, returnToComposer]);
+    const useCreatedMachine = React.useCallback<ManagedMachineUse>((draft, options) => {
+        completeNewSessionPickerReturn({ navigation, router, currentParams: params, returnToHost,
+            routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },
+            managedMachineSelection: draft, managedMachineUseOptions: options });
+    }, [navigation, router, params, returnToHost, serverId]);
 
     // A pushed way's pane decides its lead; this header shows it under the way's name, before the Home it joins.
     const [wayLead, setWayLead] = React.useState<string | null>(null);
@@ -198,9 +203,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                         onClose={discard}
                         onStartSession={startSession}
                         onArrived={returning && focused && !separateCreateHome ? returnToComposer : undefined}
-                        onSelectProvisioner={returning ? selection => navigate(buildNewSessionPickerSubflowHref(
-                            buildManagedMachineConfigurationRoute(selection), params,
-                        ), 'MachineAddDraftScreen.configure', false) : undefined}
+                        onUseManagedMachine={returning ? useCreatedMachine : undefined}
                     />
             </SettingAnchor>
         </ItemList>

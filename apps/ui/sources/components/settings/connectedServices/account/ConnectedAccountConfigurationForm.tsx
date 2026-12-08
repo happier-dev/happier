@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { HappierChoiceField, HappierField, HappierPageRowFieldLayoutContext, type HappierPageRowFieldLayout } from '@happier-dev/plugin-ui/presentation';
 
 import type {
     PluginConfigurationSettingFieldV2,
@@ -70,6 +70,9 @@ function compareFields(
     return left.id.localeCompare(right.id);
 }
 
+/** A select in the sheet spans its line, as the text fields above and below it do. */
+const SHEET_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ maxWidthPx: null, stacked: true });
+
 function ConfigurationSelectField(props: Readonly<{
     field: PluginConfigurationSettingFieldV2;
     value: unknown;
@@ -79,6 +82,8 @@ function ConfigurationSelectField(props: Readonly<{
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string;
     registerTarget: (fieldId: string) => (target: React.ComponentRef<typeof View> | null) => void;
     onChange: (value: PluginJsonValueV2) => void;
+    /** In a flow sheet: the stacked field its neighbours are (label over the box), not a settings row (REREVIEW-E-1208 #9). */
+    sheetTheme?: ReturnType<typeof usePluginUiTheme>;
 }>) {
     const [open, setOpen] = React.useState(false);
     const options = listConnectedAccountConfigurationOptions(props.field);
@@ -87,6 +92,33 @@ function ConfigurationSelectField(props: Readonly<{
         title: resolveProjectedLocalizedText(option.title, props.localize),
         subtitle: resolveProjectedLocalizedText(option.description, props.localize) || undefined,
     })), [options, props.localize]);
+    if (props.sheetTheme) {
+        const title = resolveProjectedLocalizedText(props.field.title, props.localize);
+        const description = resolveProjectedLocalizedText(props.field.description, props.localize);
+        return (
+            <View ref={props.registerTarget(props.field.id)}>
+                <HappierField theme={props.sheetTheme} label={title} description={description || undefined}>
+                    <HappierPageRowFieldLayoutContext.Provider value={SHEET_FIELD_LAYOUT}>
+                    <HappierChoiceField<string> label={title} theme={props.sheetTheme} disabled={props.disabled}
+                        testID={`connected-account-configuration:${props.field.id}`}
+                        value={props.value === undefined ? undefined : JSON.stringify(props.value)}
+                        options={options.map((option) => ({ value: JSON.stringify(option.value),
+                            label: resolveProjectedLocalizedText(option.title, props.localize),
+                            description: resolveProjectedLocalizedText(option.description, props.localize) || undefined }))}
+                        onChange={(next) => {
+                            const option = options.find((candidate) => JSON.stringify(candidate.value) === next);
+                            if (option && !props.disabled) props.onChange(option.value);
+                        }} />
+                    </HappierPageRowFieldLayoutContext.Provider>
+                </HappierField>
+                {props.invalid ? (
+                    <Text testID={props.errorId} nativeID={props.errorId} accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                        {t('connectedServices.account.configurationInvalid')}
+                    </Text>
+                ) : null}
+            </View>
+        );
+    }
     const selectedId = props.value === undefined ? null : JSON.stringify(props.value);
     const title = resolveProjectedLocalizedText(props.field.title, props.localize);
     return (
@@ -350,6 +382,7 @@ export function useConnectedAccountConfigurationFields(
                     errorId={errorId}
                     registerTarget={registerInvalidFieldTarget}
                     onChange={(value) => updateDraft(field.id, value)}
+                    {...(inSheet ? { sheetTheme: pluginTheme } : {})}
                 />
             );
         }

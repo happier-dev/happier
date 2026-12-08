@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen as renderBareScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
@@ -13,6 +13,7 @@ import { getTempData, storeTempData, type NewSessionData } from '@/utils/session
 
 const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string>, focused: true, dispatch: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 installApprovalCommonModuleMocks({
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
     text: async () => vi.importActual<typeof import('@/text')>('@/text'),
     reactNavigation: async () => {
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -31,13 +32,31 @@ installApprovalCommonModuleMocks({
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+async function renderScreen(element: React.ReactElement) {
+    const { ModalProvider } = await import('@/modal');
+    return renderBareScreen(<ModalProvider>{element}</ModalProvider>);
+}
 // Load the real route graph outside per-interaction budgets, as the picker harness does.
 await import('./MachineAddDraftScreen');
 await import('./MachineAddForm');
 beforeEach(async () => { routeBoundary.params = {}; routeBoundary.focused = true; routeBoundary.dispatch.mockClear(); routeBoundary.push.mockClear(); routeBoundary.replace.mockClear(); await harness.reset(); });
-afterEach(async () => { const { discardMachineAdd } = await import('./useMachineAddFlow'); await act(async () => discardMachineAdd()); standardCleanup(); });
+afterEach(async () => { const { discardMachineAdd } = await import('./useMachineAddFlow'); const { Modal } = await import('@/modal'); await act(async () => { discardMachineAdd(); Modal.hideAll(); }); standardCleanup(); });
 
 describe('Add machine Connect and Create entry', () => {
+    it('opens Create one in the shared flow sheet instead of embedding the provider grid', async () => {
+        const target = await harness.addHome({ name: 'Create', serverUrl: 'https://create-sheet.example', accountId: 'owner' });
+        harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+        routeBoundary.params = { intent: 'connect' };
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const screen = await renderScreen(<MachineAddDraftScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.machines.draft.form.path:create').length).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync('settings.machines.draft.form.path:create');
+            const { t } = await import('@/text');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.continue')));
+            expect(routeBoundary.push).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
     it('opens the connection path for an explicit Connect entry when cloud creation is enabled', async () => {
         const target = await harness.addHome({ name: 'Connect', serverUrl: 'https://connect-entry.example', accountId: 'owner' });
         harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
@@ -219,11 +238,16 @@ describe('Add machine Connect and Create entry', () => {
         await screen.unmount();
     });
 
-    it('opens on Create one in the cloud in a browser, with Create one last on the bar (58d §D2, P-M7 order)', async () => {
+    it('opens on Create one in the cloud in a browser, with Create one last on the bar, and opens its sheet only once chosen (58d §D2, P-M7 order, REREVIEW-E-1208 #6)', async () => {
         const target = await harness.addHome({ name: 'Build', serverUrl: 'https://creation-on.example', serverIdentityId: 'srv_creation_on', accountId: 'owner' });
         harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const screen = await renderScreen(<MachineAddDraftScreen />);
+        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:create').length).toBeGreaterThan(0));
+        // Arriving opens nothing over the page: the person chooses a way first, as on a phone.
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.path:create'));
         await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-picker').length).toBeGreaterThan(0));
         // Create one is a way in beside the connection paths, not a second tab layer; it ends the bar.
         const segmentIds = screen.tree.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.machines.draft.form.path:'))
@@ -233,7 +257,9 @@ describe('Add machine Connect and Create entry', () => {
         const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
         expect(readMachineAddFlowDraft().creating).toBe(true);
         expect(harness.requests.some(request => request.path.endsWith('/acquire'))).toBe(false);
-        // Choosing a connection path leaves Create one.
+        // Close the sheet before choosing a connection path on the underlying page.
+        const { Modal } = await import('@/modal');
+        await act(async () => Modal.hideAll());
         await act(async () => screen.pressByTestId('settings.machines.draft.form.path:ssh'));
         expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
         expect(readMachineAddFlowDraft().creating).toBe(false);

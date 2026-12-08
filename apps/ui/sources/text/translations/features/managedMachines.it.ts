@@ -1067,5 +1067,13 @@ export const managedMachines: ManagedMachinesTranslations = {
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} addebita direttamente ${account}`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} ti addebita direttamente.`,
         cloudPending: ({ home }: { home: string }) => `${home} non può ancora avviare macchine una tantum`,
+        whereTitleMachine: "Dove deve essere eseguita la nuova macchina?",
+        whereSubtitleMachine: "Si aggiunge alle tue macchine, pronta per qualsiasi Session.",
+        startSubtitleMachine: "Avvia la crea e la aggiunge alle tue macchine.",
+        startPrimaryMachine: ({ kind }: { kind: string }) => (kind ? `Avvia ${kind.toLocaleLowerCase('it')}` : 'Avvia macchina'),
+        afterYouChooseAccount: "Dopo la scelta dell’account",
+        needsMachine: ({ provider }: { provider: string }) => `${provider} viene eseguito da una delle tue macchine`,
+        needsMachineReason: "Collega prima una macchina; Happier lo avvia da lì.",
+        connectMachine: "Collega una macchina",
     },
 };

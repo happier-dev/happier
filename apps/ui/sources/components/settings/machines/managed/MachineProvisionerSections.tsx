@@ -188,22 +188,22 @@ export const MachineProvisionerFlowTiles = React.memo(
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const [expanded, setExpanded] = React.useState(false);
-    // Ready kinds lead (lab o-1: connected ones first, even when they'd be in "more"); each keeps the catalog's order.
-    // "In the cloud · your account is billed" holds only kinds that declare the provider bills the person's account;
-    // the rest (SSH, Coder, Crabbox, or a kind that declares nothing) get the group whose aside claims no bill.
-    const cloud = React.useMemo(() => {
-      const all = props.cards.filter((card) => card.location === 'cloud' && card.billing === 'cloud');
-      return [...all.filter(isFlowReady), ...all.filter((card) => !isFlowReady(card))];
-    }, [props.cards]);
-    const own = React.useMemo(() => props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud'), [props.cards]);
+    // Kinds you connected lead, then the ones this device can connect, then the ones it can't reach (lab o-1,
+    // REREVIEW-E-1208 #1); each keeps the catalog's order. "In the cloud · your account is billed" holds only kinds that
+    // declare the provider bills the person's account; the rest (SSH, Coder, Crabbox, or a kind that declares nothing)
+    // get the group whose aside claims no bill.
+    const cloud = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing === 'cloud')), [props.cards]);
+    const own = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud')), [props.cards]);
     const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
     const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'own' | 'local', label: string, aside: string) => {
       if (cards.length === 0) return null;
-      const folds = cards.length > FLOW_TILES_SHOWN;
+      // A kind you connected is never folded away: they lead, and the fold starts after the last of them.
+      const lead = Math.max(FLOW_TILES_SHOWN, cards.filter((card) => flowRank(card) === 0).length);
+      const folds = cards.length > lead;
       // A chosen kind folded away stays in view: it takes the last shown place.
       const chosenIndex = cards.findIndex((card) => card.id === props.selectedId);
       const shown = !folds || expanded ? cards
-        : chosenIndex >= FLOW_TILES_SHOWN ? [...cards.slice(0, FLOW_TILES_SHOWN - 1), cards[chosenIndex]!] : cards.slice(0, FLOW_TILES_SHOWN);
+        : chosenIndex >= lead ? [...cards.slice(0, lead - 1), cards[chosenIndex]!] : cards.slice(0, lead);
       const hidden = cards.length - shown.length;
       const options: Array<SelectionTile<string>> = shown.map((card) => flowTile(card, `${props.testID}.${key}`));
       const foldLabel = expanded ? t('managedOneOff.showFewer') : t('managedOneOff.more', { count: hidden });
@@ -266,9 +266,19 @@ export const MachineProvisionerFlowTiles = React.memo(
 /** The glyph a flow tile draws before its name, at the title line's size (lab o-1 `mk`). */
 const FLOW_TILE_GLYPH_SIZE = 14;
 
-/** A kind the flow can continue with now: its step is to configure it, and nothing stands before that. */
-function isFlowReady(card: ManagedProvisionerCard): boolean {
-  return card.action.kind === 'choose' && !card.action.disabled && !card.needsSetup;
+/**
+ * Where a kind stands in step 1: 0 you connected it (ready, or with a step of its own still to take, such as Vercel's
+ * project), 1 this device can connect it or is still checking, 2 it needs the app or one of your machines.
+ */
+function flowRank(card: ManagedProvisionerCard): 0 | 1 | 2 {
+  if (card.action.kind === 'handoff' || card.requiresController) return 2;
+  const connected = card.action.kind === 'choose' && !card.action.disabled
+    && (!card.needsSetup || card.readiness === 'needsSetup');
+  return connected ? 0 : 1;
+}
+
+function byFlowRank(cards: readonly ManagedProvisionerCard[]): ManagedProvisionerCard[] {
+  return ([0, 1, 2] as const).flatMap((rank) => cards.filter((card) => flowRank(card) === rank));
 }
 
 /** A kind whose only step is installing something first: drawn quiet, with its guide, and not chosen. */
