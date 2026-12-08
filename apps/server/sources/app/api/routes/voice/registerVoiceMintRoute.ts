@@ -16,6 +16,7 @@ import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
 import { readDailyHostedVoiceUsage, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
 
@@ -136,7 +137,7 @@ export function registerVoiceMintRoute(
         const maxMinutesPerDay = Math.max(0, parseIntEnv(env.VOICE_MAX_MINUTES_PER_DAY, 0));
         const globalMaxMinutesPerDay = Math.max(0, parseIntEnv(process.env.VOICE_GLOBAL_MAX_MINUTES_PER_DAY, 0));
         const providerDollarCapSeconds = readHostedVoiceProviderDollarCapSeconds(process.env);
-        if (env.HAPPIER_PLANS__CONFIG?.trim() === "cloud" && providerDollarCapSeconds === null) {
+        if (isCloudPlansCatalog(env) && providerDollarCapSeconds === null) {
             return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
         }
         const globalCapSeconds = Math.min(globalMaxMinutesPerDay > 0 ? globalMaxMinutesPerDay * 60 : Infinity,

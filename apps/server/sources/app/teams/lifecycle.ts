@@ -8,6 +8,7 @@ import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
+import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
 import {
     readHomeGovernanceAccountInTx,
     resolveHomeGovernanceAuthority,
@@ -218,7 +219,7 @@ export async function createTeamInTx(
         return replayed;
     }
 
-    if ((input.env ?? process.env).HAPPIER_PLANS__CONFIG?.trim() === 'cloud') {
+    if (isCloudPlansCatalog(input.env ?? process.env)) {
         const ownedFreeTeams = await tx.team.count({ where: {
             archivedAt: null,
             paidSeats: 0,

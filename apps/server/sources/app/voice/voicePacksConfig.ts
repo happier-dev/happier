@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
 import { PolarRequestError, type PolarClient, type PolarOrder } from "@/app/billing/polarClient";
+import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
 import type { PolarVoicePackOrder } from "./voicePackLedger";
 
 const VoicePacksConfigSchema = z.strictObject({
@@ -39,7 +40,7 @@ export function readVoicePacksConfig(env: NodeJS.ProcessEnv): VoicePacksConfigRe
         || new Set(packs.map(pack => pack.polarProductId)).size !== packs.length) {
         return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG has duplicate minute sizes or products" };
     }
-    if (env.HAPPIER_PLANS__CONFIG?.trim() === "cloud" && packs.some(pack =>
+    if (isCloudPlansCatalog(env) && packs.some(pack =>
         pack.minutes !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.minutes
         || pack.amountMinor !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.amountMinor
         || pack.currency !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.currency)) {
