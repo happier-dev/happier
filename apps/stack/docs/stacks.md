@@ -282,7 +282,8 @@ matches that revision. Mirrors retain the revision's own installation, obtained
 through the controller's revision archive transport before runtime build admission;
 runtime and web capture reuse it even if the mirror checkout's installation changes
 while a build queues. Edits to the shared checkout's lockfile do not queue unrelated
-revision reloads.
+revision reloads. Compiled server and daemon builds share matching component
+inputs and can build distinct inputs independently within worker capacity.
 
 QA source Stacks run Server Light, the daemon and its Session Hosts from the
 shared compiled development publication. The publication contains the selected

@@ -672,7 +672,11 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
   // Another lane's half edit in the shared checkout.
   await writeFile(entry, 'export const value = "other-lane";');
   const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
-  const first = await native.build({ ...options, stackBaseDir: stacks[0] });
+  const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
+  const [first, peer] = await withWorkspaceBundleLock(() => Promise.all(stacks.map(stackBaseDir => native.build({
+    ...options, stackBaseDir, sourceRevision: { rev: head }, signal: t.signal,
+  }))), { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
+  assert.equal(peer.entrypoint, first.entrypoint, 'equal concurrent revision inputs adopt one build');
   assert.equal((await import(pathToFileURL(first.entrypoint))).value, 1, 'other lanes’ uncommitted bytes never enter a QA build');
   assert.equal(first.sourceCapture.revision, head);
   assert.equal(await compiles(), 1);

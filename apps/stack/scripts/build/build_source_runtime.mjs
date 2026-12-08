@@ -1262,7 +1262,8 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
             revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath })] }),
-          locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
+          // Only the moving checkout shares a lifecycle with producer restart.
+          locks: revision ? [] : [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
           cwd: repoDir, env: admissionEnv, signal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),
@@ -1360,9 +1361,12 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
         outputDir: await allocate('shared-inputs-'), revision: { descriptorPath } });
       const fingerprints = await Promise.all(components.map(component => sourceBundleFingerprint({ repoDir, ...component, sharedSourceInputs, env })));
       // Digest adoption (94ce557e60c) against the revision's bytes, never the checkout's.
-      const historical = await readCompletedProducerComponents({ ...lookup, requireCurrentSource: true, captureFingerprints: fingerprints, sharedSourceInputs });
+      const readCompletedCapture = () => readCompletedProducerComponents({ ...lookup, requireCurrentSource: true,
+        captureFingerprints: fingerprints, sharedSourceInputs });
+      const historical = await readCompletedCapture();
       if (historical) return historical;
-      return await withBuildLocks(fingerprints, () => buildComponents(fingerprints, sharedSourceInputs));
+      return await withBuildLocks(fingerprints, async () =>
+        await readCompletedCapture() ?? await buildComponents(fingerprints, sharedSourceInputs));
     });
   };
   if (pinCheckout || trailingPass === true) return await prepare();
