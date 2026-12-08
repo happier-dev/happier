@@ -1,6 +1,232 @@
-import type { UsageEventIngestRequest } from '@happier-dev/protocol';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import {
+  AccountEncryptionModeResponseSchema,
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  createPlainSessionOwnerMetadataEnvelopeV1,
+  createSessionOwnerMetadataV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  encodePlainMachineStoredContent,
+  FeaturesResponseSchema,
+  formatRecoveryKey,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  projectSessionSharedMetadataV1,
+  sealEncryptedDataKeyEnvelopeV1,
+  SessionTurnMutationV1Schema,
+  UsageEventIngestRequestSchema,
+  type UsageEventIngestRequest,
+} from '@happier-dev/protocol';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import {
+  PROJECT_ACCOUNT_ROWS_ROUTE_V1,
+  ProjectAccountRowMutationRequestV1Schema,
+  ProjectAccountRowMutationResponseV1Schema,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import tweetnacl from 'tweetnacl';
+
+import { createTestAuth } from './auth';
 import { fetchJson } from './http';
+import { createMachineInstallationIdentityFixture, registerMachineIdentity } from './machineIdentity';
+import { encryptDataKeyBase64 } from './rpcCrypto';
+import { createSessionWithCiphertexts } from './sessions';
+import { runStressTaskCountWithConcurrencyLimit } from './stress/scenarios/runStressTasksWithConcurrencyLimit';
+import { seedUsageQaQuota } from './usageQa/seedUsageQaQuota';
+
+export const USAGE_QA_PRESETS = {
+  small: { days: 14, sessions: 16, outsideSessions: 4 },
+  scale: { days: 84, sessions: 800, outsideSessions: 200 },
+} as const;
+
+const DAY = 86_400_000;
+const MINUTE = 60_000;
+const AGENTS = [
+  { id: 'codex', model: 'gpt-5.4', inside: 'codex_app_server', outside: 'codex-native', backend: 'codex:app-server' },
+  { id: 'claude', model: 'claude-sonnet-4-5', inside: 'claude_sdk', outside: 'claude-native', backend: 'claude:remote' },
+  { id: 'opencode', model: 'openai/gpt-5-mini', inside: 'opencode-native-accounting', outside: 'opencode-native-accounting', backend: 'opencode:acp' },
+  { id: 'muse', model: 'muse-spark-1.3-contributor', inside: 'muse-native-accounting', outside: 'muse-native-accounting', backend: 'muse:native' },
+] as const;
+const PROJECTS = ['Happier app', 'Design system', 'Billing service', 'Build scripts'];
+const TASKS = ['Fix reconnect', 'Review rate limits', 'Simplify settings', 'Update onboarding'];
+
+export async function seedUsageQaAccount(input: Readonly<{
+  baseUrl: string;
+  preset: keyof typeof USAGE_QA_PRESETS;
+  nowMs?: number;
+  saveRecoveryKey?: (key: string) => Promise<void>;
+}>) {
+  const { baseUrl } = input;
+  const preset = USAGE_QA_PRESETS[input.preset];
+  const nowMs = input.nowMs ?? Date.now();
+  const auth = await createTestAuth(baseUrl, { allowPlain: true });
+  const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
+  await input.saveRecoveryKey?.(recoveryKey);
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+  };
+  async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const endpoint = path.split('?')[0].replace(/(\/sessions\/)[^/]+\//u, '$1:id/');
+    const response = await fetchJson<T>(baseUrl + path, {
+      method, headers, redirect: 'error', body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch(cause => {
+      throw new Error(`Usage QA ${method} ${endpoint} did not complete`, { cause });
+    });
+    if (response.status !== 200) {
+      throw new Error(`Usage QA ${method} ${endpoint} failed (status=${response.status})`);
+    }
+    return response.data;
+  }
+
+  const account = AccountEncryptionModeResponseSchema.parse(await request<unknown>('/v1/account/encryption'));
+  const material = account.mode === 'e2ee' && 'accountMachineKey' in auth
+    ? { type: 'dataKey' as const, machineKey: auth.accountMachineKey }
+    : null;
+  if (account.mode === 'e2ee' && !material) throw new Error('Usage QA missing Account content key');
+  const recipientPublicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
+  function encryptedContent(value: unknown, purpose: 'machine' | 'session', publicKey: Uint8Array) {
+    const key = randomBytes(32);
+    return {
+      key,
+      ciphertext: encryptDataKeyBase64(value, key),
+      envelope: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey: key, recipientPublicKey: publicKey, randomBytes })).toString('base64'),
+    };
+  }
+  const homeDir = '/home/qa';
+  const machineMetadata = {
+    host: 'usage-qa-studio', displayName: 'Usage QA Studio', platform: 'linux', homeDir,
+    happyHomeDir: `${homeDir}/.happier`, happyCliVersion: '0.0.0-qa-bed-fixture',
+  };
+  const encryptedMachine = recipientPublicKey && encryptedContent(machineMetadata, 'machine', recipientPublicKey);
+  const machine = await registerMachineIdentity({
+    baseUrl, token: auth.token, installation: createMachineInstallationIdentityFixture(), compatibilityHeaders: headers,
+    metadata: encryptedMachine?.ciphertext ?? encodePlainMachineStoredContent(machineMetadata),
+    dataEncryptionKey: encryptedMachine?.envelope ?? MACHINE_PLAIN_DATA_KEY_MARKER,
+  });
+  if (machine.status !== 200 || machine.machine?.id !== machine.machineId) throw new Error(`Usage QA Machine registration failed (status=${machine.status})`);
+  const { machineId } = machine;
+  const features = FeaturesResponseSchema.parse(await request<unknown>('/v1/features'));
+  const serverId = features.capabilities.serverIdentity.serverIdentityId;
+  if (!serverId) throw new Error('Usage QA Home did not return its identity');
+  const workspaces = PROJECTS.map(label => {
+    const rootPath = `${homeDir}/code/${label.toLowerCase().replaceAll(' ', '-')}`;
+    return {
+      id: randomUUID(), serverId, machineId, label, rootPath, createdAtMs: nowMs - preset.days * DAY,
+      projectKey: createHash('sha256').update(rootPath).digest('hex'),
+    };
+  });
+  const cipher = createProjectAccountRowCipherV1({ mode: account.mode, material, randomBytes });
+  const workspaceRows = workspaces.map(value => ({
+    key: { kind: 'workspace-ref' as const, serverId, id: value.id },
+    value,
+  }));
+  const projects = ProjectAccountRowMutationResponseV1Schema.parse(await request(
+    `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, 'POST', ProjectAccountRowMutationRequestV1Schema.parse({
+      topologyChange: true, expectedRefs: [],
+      mutations: [...workspaceRows, { key: { kind: 'relationship-graph' as const }, value: { relationships: [] } }]
+        .map(row => ({ key: row.key, expectedRevision: 'absent', content: cipher.seal(row) })),
+    }),
+  ));
+  if (projects.status !== 'updated') throw new Error(`Usage QA Project rows refused (status=${projects.status})`);
+  const events = await runStressTaskCountWithConcurrencyLimit(
+    preset.sessions + preset.outsideSessions,
+    16,
+    async index => {
+      const outside = index >= preset.sessions;
+      const ordinal = outside ? index - preset.sessions : index;
+      const agent = AGENTS[ordinal % AGENTS.length];
+      const { id: workspaceId, label: project, rootPath: path, projectKey } =
+        workspaces[Math.floor(ordinal / AGENTS.length) % workspaces.length];
+      const day = Math.floor(ordinal * preset.days / (outside ? preset.outsideSessions : preset.sessions));
+      const start = nowMs - day * DAY - (60 + (ordinal * 37) % 600) * MINUTE;
+      const duration = (5 + (ordinal * 7) % 40) * MINUTE;
+      const turnId = randomUUID();
+      const sessionKey = randomUUID();
+      let sessionId: string | undefined;
+      if (!outside) {
+        const task = TASKS[Math.floor(ordinal / AGENTS.length + ordinal) % TASKS.length];
+        const name = `${task} · ${project} ${ordinal + 1}`;
+        const metadata = { name, path, homeDir, machineId, host: machineMetadata.host, flavor: agent.id };
+        const encrypted = recipientPublicKey && encryptedContent(metadata, 'session', recipientPublicKey);
+        if (encrypted) {
+          ({ sessionId } = await createSessionWithCiphertexts({
+            baseUrl, token: auth.token, tag: sessionKey, metadataCiphertextBase64: encrypted.ciphertext,
+            dataEncryptionKeyBase64: encrypted.envelope,
+          }));
+        } else {
+          const owner = createSessionOwnerMetadataV1({ metadata });
+          if (!owner.ok) throw new Error('Usage QA Session metadata refused');
+          const response = await request<{ session?: { id: string } }>('/v1/sessions', 'POST', {
+            tag: sessionKey, encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+            agentState: null, dataEncryptionKey: null,
+          });
+          sessionId = response.session?.id;
+        }
+        if (!sessionId) throw new Error('Usage QA Session creation did not return an ID');
+        for (const [action, observedAt] of [['begin', start], ['complete', start + duration]] as const) {
+          const written = await request<{ applied: boolean }>(`/v1/sessions/${sessionId}/turns/mutations`, 'POST',
+            SessionTurnMutationV1Schema.parse({ v: 1, sessionId, agentId: agent.id, turnId, action, observedAt, mutationId: randomUUID() }));
+          if (!written.applied) throw new Error('Usage QA turn mutation not applied');
+        }
+        const messages = [
+          { role: 'user', content: { type: 'text', text: `${task} in ${project}.` } },
+          { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: randomUUID(),
+            message: { content: [{ type: 'text', text: 'Updated the implementation and verified the focused checks.' }] } } } },
+        ];
+        const imported = await request<{ imported: number }>(`/v2/sessions/${sessionId}/transcript/import`, 'POST', {
+          items: messages.map((message, index) => {
+            const at = index === 0 ? start : start + duration;
+            return {
+              localId: randomUUID(), messageRole: message.role,
+              usageTimingV1: { v: 1, minMs: at, maxMs: at },
+              content: encrypted ? { t: 'encrypted', c: encryptDataKeyBase64(message, encrypted.key) }
+                : { t: 'plain', v: message },
+            };
+          }),
+        });
+        if (imported.imported !== messages.length) throw new Error('Usage QA transcript import was incomplete');
+      }
+      const inputTokens = 700 + (ordinal * 371) % 60_000;
+      const output = 100 + (ordinal * 137) % 5_000;
+      const cacheRead = ordinal % 5 === 0 ? 500 : 0;
+      const total = inputTokens + output + cacheRead;
+      const observedAt = start + duration - 1;
+      const requestBody = UsageEventIngestRequestSchema.parse({
+        ...(outside ? {
+          subject: { kind: 'native', machineId, agent: { pluginId: `happier.agent.${agent.id}`, localId: agent.id },
+            sourceRootKey: 'usage-qa-native', nativeSessionKey: sessionKey },
+          accounting: { status: 'available', historyComplete: true, inputIncludesCache: false, outputIncludesReasoning: false },
+        } : {
+          sessionId,
+          metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: observedAt,
+            inputIncludesCache: false, outputIncludesReasoning: false } },
+        }),
+        externalKey: turnId, turnId, observedAt, agentId: agent.id, machineId,
+        backendMode: agent.backend, modelId: agent.model, projectKey, workspaceId,
+        source: outside ? agent.outside : agent.inside, scope: 'turn_delta', isCumulative: false,
+        context: { usedTokens: inputTokens + cacheRead, windowTokens: 200_000 },
+        tokens: { input: inputTokens, output, cacheRead, reasoning: 0, cacheWrite: 0, total },
+        cost: {
+          reportedUsd: ordinal % 4 === 1 ? total / 900_000 : null,
+          estimatedUsd: null, currency: 'USD',
+          billingContext: agent.id === 'muse' ? 'subscription_included' : 'api_usage',
+        },
+      });
+      await writeUsageEvent({ baseUrl, token: auth.token, request: requestBody });
+      return { sessionId, total, duration };
+    },
+  );
+  const sampleSession = events.find(event => event.sessionId);
+  if (!sampleSession?.sessionId) throw new Error('Usage QA sample Session missing');
+  const quota = await seedUsageQaQuota({ request, material, nowMs });
+  return {
+    auth, accountMode: account.mode, recoveryKey, quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
+    counts: { ...preset, events: events.length, tokens: events.reduce((sum, event) => sum + event.total, 0) },
+  };
+}
 
 export async function writeUsageEvent(params: Readonly<{
   baseUrl: string;
