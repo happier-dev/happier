@@ -3,6 +3,7 @@ import { serializeSessionModelSelectionV1, SessionModelSelectionV1Schema } from 
 import { resolveAcpToolPermissionPolicy } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { partitionProviderSessionArgs } from './providerSessionArgPartition';
+import { resolveSessionStartModelSelection } from './resolveSessionStartModelSelection';
 
 const nativeForkSource = {
   sessionId: 'source-session',
@@ -220,6 +221,18 @@ describe('partitionProviderSessionArgs', () => {
       providerConnectionId: 'pc_work',
       providerArgs: ['--model', 'model-a', '--sandbox'],
     });
+  });
+
+  it('rejects a padded Provider model id on direct Agent launch', () => {
+    const parsed = partitionProviderSessionArgs({
+      args: ['codex', '--model', 'Vendor/Model With Space\r\n', '--provider-connection', 'pc_work'],
+      providerSubcommand: 'codex',
+    });
+    expect(() => resolveSessionStartModelSelection({
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      legacyModelId: parsed.modelId,
+      providerConnectionId: parsed.providerConnectionId,
+    })).toThrow();
   });
 
   it('does not leak negative account settings version hints into provider arguments', () => {

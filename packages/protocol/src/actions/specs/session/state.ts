@@ -22,7 +22,7 @@ import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResult
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
 import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
-import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
+import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
@@ -80,6 +80,9 @@ const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   }
   if (hasLegacySelection && value.modelId === undefined) {
     context.addIssue({ code: "custom", path: ['modelId'], message: 'modelId is required' });
+  }
+  if (value.providerConnectionId != null && value.modelId !== undefined && !ProviderModelIdSchema.safeParse(value.modelId).success) {
+    context.addIssue({ code: 'custom', path: ['modelId'], message: 'Invalid Provider model id' });
   }
   if (value.modelSelection && (value.captureBefore || value.expected)) {
     context.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Conditional mutations require a flat model selection' });

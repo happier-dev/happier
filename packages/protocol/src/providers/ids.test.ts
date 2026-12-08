@@ -25,19 +25,21 @@ describe('provider identifier schemas', () => {
     (id) => expect(ProviderModelIdSchema.parse(id)).toBe(id),
   );
 
-  it.each([' model', 'model ', 'org / model', 'org\tmodel', 'org\nmodel'])(
+  it.each([' model', 'model ', 'org\tmodel', 'org\nmodel'])(
     'rejects non-canonical persisted vendor model ids instead of silently rewriting them: %j',
     (id) => {
       expect(ProviderModelIdSchema.safeParse(id).success).toBe(false);
     },
   );
 
-  it('preserves exact case and punctuation for canonical vendor model ids', () => {
-    expect(ProviderModelIdSchema.parse('Org/Model.V2:Latest')).toBe('Org/Model.V2:Latest');
-  });
+  it.each(['Org/Model.V2:Latest', 'Org/Model 🚀 Preview', 'Org/日本語:Preview'])(
+    'preserves exact case, punctuation, spaces, and Unicode for canonical vendor model ids: %j',
+    (id) => expect(ProviderModelIdSchema.parse(id)).toBe(id),
+  );
 
-  it.each(['bad\0id', 'bad\u0001id', 'bad\u001fid', 'bad\u007fid'])(
-    'rejects control-bearing persisted model ids: %j',
+  it.each(['bad\0id', 'bad\u0001id', 'bad\u001fid', 'bad\u007fid', 'bad\u0085id', 'bad\u009fid',
+    'bad\u2028id', 'bad\u2029id', 'bad\ud800id', 'bad\udc00id'])(
+    'rejects controls, line separators, and lone surrogates in persisted model ids: %j',
     (id) => expect(ProviderModelIdSchema.safeParse(id).success).toBe(false),
   );
 

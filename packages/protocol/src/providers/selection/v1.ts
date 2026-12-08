@@ -86,7 +86,7 @@ export const SessionAppliedModelV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   provider: z.string().check(z.minLength(1), z.maxLength(256)),
   updatedAt: z.number().check(z.nonnegative()),
-  modelId: ProviderModelIdSchema,
+  modelId: NonBlankOpaqueIdentifierSchema,
   selection: z.optional(ProviderBoundModelRefSchema),
 }).check(z.superRefine((value, ctx) => {
   if (value.selection && value.selection.modelId !== value.modelId) {
@@ -234,21 +234,8 @@ export function resolveSessionModelSelectionInputRefV1(input: Readonly<{
   const providerConnectionId = input.providerConnectionId == null
     ? null
     : ProviderConnectionIdSchema.parse(input.providerConnectionId);
-  const normalizedModelId = providerConnectionId === null ? input.modelId : input.modelId.trim();
-  if (
-    isNativeAutomaticModelSelectionInputV1({ providerConnectionId, modelId: normalizedModelId })
-    || !normalizedModelId
-  ) {
-    if (providerConnectionId !== null) {
-      ProviderModelIdSchema.parse(normalizedModelId);
-    }
-    return null;
-  }
-  return ProviderBoundModelRefSchema.parse({
-    agentTargetKey,
-    providerConnectionId,
-    modelId: normalizedModelId,
-  });
+  if (isNativeAutomaticModelSelectionInputV1(input)) return null;
+  return ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId, modelId: input.modelId });
 }
 
 type NormalizedLegacyModelSelectionIntentV1 = Readonly<{
@@ -424,7 +411,7 @@ export function resolveSessionModelSelectionIntentV1(input: Readonly<{
 }
 
 export const ModelVisibilityRefV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ scope: z.literal('agent'), agentTargetKey: ProviderAgentTargetKeySchema, providerConnectionId: z.null(), modelId: ProviderModelIdSchema }),
+  z.strictObject({ scope: z.literal('agent'), agentTargetKey: ProviderAgentTargetKeySchema, providerConnectionId: z.null(), modelId: NonBlankOpaqueIdentifierSchema }),
   z.strictObject({ scope: z.literal('agent'), agentTargetKey: ProviderAgentTargetKeySchema, providerConnectionId: ProviderConnectionIdSchema, modelId: ProviderModelIdSchema }),
   z.strictObject({ scope: z.literal('allAgents'), providerConnectionId: ProviderConnectionIdSchema, modelId: ProviderModelIdSchema }),
 ]));

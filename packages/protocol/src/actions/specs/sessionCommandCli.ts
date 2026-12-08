@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
 
 /**
@@ -100,17 +101,18 @@ export const SESSION_PERMISSION_MODE_SET_CLI_PROJECTION: ActionCliProjection = {
  */
 export const SessionModelSetCliInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
-  modelId: z.string().check(z.trim(), z.minLength(1)),
+  modelId: NonBlankOpaqueIdentifierSchema,
   providerConnection: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type SessionModelSetCliInput = z.infer<typeof SessionModelSetCliInputSchema>;
 
 export function bindSessionModelSetCliInput(
-  value: SessionModelSetCliInput,
+  value: Readonly<Partial<SessionModelSetCliInput>>,
 ): Readonly<Record<string, unknown>> {
   return {
     sessionId: value.sessionId,
-    modelId: value.modelId,
+    // Omitted source can resolve to the Session's Provider, or be supplied by --input-json.
+    modelId: value.providerConnection === SESSION_MODEL_NATIVE_PROVIDER_CONNECTION_TOKEN ? value.modelId?.trim() : value.modelId,
     ...(value.providerConnection === undefined ? {} : {
       providerConnectionId: value.providerConnection === SESSION_MODEL_NATIVE_PROVIDER_CONNECTION_TOKEN
         ? null
@@ -138,7 +140,7 @@ export const SESSION_MODEL_SET_CLI_PROJECTION: ActionCliProjection = {
       },
     ],
   },
-  bindInput: (value) => bindSessionModelSetCliInput(value as SessionModelSetCliInput),
+  bindInput: (value) => bindSessionModelSetCliInput(value as Partial<SessionModelSetCliInput>),
 };
 
 /**

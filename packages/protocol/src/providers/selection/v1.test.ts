@@ -452,6 +452,17 @@ describe('provider model selection contracts', () => {
     });
   });
 
+  it('preserves opaque native ids in retained applied history and visibility preferences', () => {
+    const modelId = 'native\u0085model';
+    const appliedHistory = { v: 1, provider: 'codex', updatedAt: 41, modelId };
+    expect(SessionAppliedModelV1Schema.parse(appliedHistory)).toEqual(appliedHistory);
+
+    const nativeVisibility = {
+      scope: 'agent', agentTargetKey: 'backend:codex', providerConnectionId: null, modelId,
+    } as const;
+    expect(deserializeModelVisibilityRefV1(serializeModelVisibilityRefV1(nativeVisibility))).toEqual(nativeVisibility);
+  });
+
   it('treats default as Automatic only without a provider connection', () => {
     expect(resolveSessionModelSelectionInputRefV1({
       agentTargetKey: 'agent:codex',
@@ -469,21 +480,23 @@ describe('provider model selection contracts', () => {
     });
   });
 
-  it('rejects a provider connection without a concrete model id', () => {
-    expect(() => resolveSessionModelSelectionInputRefV1({
-      agentTargetKey: 'agent:codex',
-      providerConnectionId: 'pc_work',
-      modelId: '   ',
-    })).toThrow();
-  });
+  it.each(['   ', ' model', 'model ', 'model\r\n', 'model\u0085id', 'model\ud800id'])(
+    'rejects a non-canonical flat Provider model id without rewriting it: %j', (modelId) => {
+      expect(() => resolveSessionModelSelectionInputRefV1({
+        agentTargetKey: 'agent:codex',
+        providerConnectionId: 'pc_work',
+        modelId,
+      })).toThrow();
+    },
+  );
 
   it('keeps provider connection identity separate from exact model punctuation', () => {
     const ref = ProviderBoundModelRefSchema.parse({
       agentTargetKey: 'agent:codex',
       providerConnectionId: 'pc_1',
-      modelId: 'Vendor/Model:Preview',
+      modelId: 'Vendor/Model With Space:Preview',
     });
-    expect(ref.modelId).toBe('Vendor/Model:Preview');
+    expect(ref.modelId).toBe('Vendor/Model With Space:Preview');
   });
 
   it('uses a collision-safe visibility key and makes native all-agent visibility impossible', () => {
@@ -649,12 +662,16 @@ describe('provider model selection contracts', () => {
     expect(SessionModelSelectionIntentV1Schema.safeParse({
       v: 1,
       updatedAt: 10,
-      selection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'invalid current model' },
+      selection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'native\u0085model' },
     }).success).toBe(true);
-    expect(SessionModelSelectionIntentV1Schema.safeParse({
-      v: 1, updatedAt: 10,
-      selection: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_1', modelId: 'invalid current model' },
-    }).success).toBe(false);
+    expect(readSessionModelSelectionIntentSourceV1({
+      canonical: {
+        v: 1,
+        updatedAt: 10,
+        selection: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_1', modelId: 'provider\u0085model' },
+      },
+      legacy: { v: 1, updatedAt: 12, modelId: 'native-model' },
+    })).toEqual({ status: 'invalid' });
   });
 
   it('owns target-requirement decisions across legacy normalization and canonical precedence', () => {
@@ -828,7 +845,7 @@ describe('provider model selection contracts', () => {
     });
     expect(readSessionMessageModelSelectionV1({ source: 'ui' })).toEqual({ status: 'absent' });
     expect(readSessionMessageModelSelectionV1({
-      modelSelectionV1: { ...providerSelection, ref: { ...providerSelection.ref, modelId: 'invalid model' } },
+      modelSelectionV1: { ...providerSelection, ref: { ...providerSelection.ref, modelId: 'invalid\u0085model' } },
     })).toEqual({ status: 'invalid' });
     const nativeDefaultSelection = {
       ...nativeSelection,

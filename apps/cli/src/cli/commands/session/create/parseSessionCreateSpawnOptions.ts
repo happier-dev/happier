@@ -238,9 +238,9 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const backendRaw = (readFlagValue(argv, '--backend') ?? readFlagValue(argv, '--agent') ?? '').trim();
   const backendTargetKeys = normalizeBackendTargetKeysFromCsv(backendRaw);
   const backendTargetKey = backendTargetKeys.length === 1 ? backendTargetKeys[0] : null;
-  const modelId = (readFlagValue(argv, '--model') ?? '').trim();
+  const modelId = readRawFlagValue(argv, '--model');
   const providerConnectionId = readProviderConnectionFlag(argv);
-  if (providerConnectionId !== undefined && !modelId) {
+  if (providerConnectionId !== undefined && !modelId?.trim()) {
     throw new Error('--provider-connection requires --model.');
   }
   const permissionMode = (readFlagValue(argv, '--permission-mode') ?? '').trim();

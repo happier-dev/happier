@@ -36,6 +36,7 @@ import { SessionPlacementSelectionV1Schema, SessionProjectFilesSourceV1Schema } 
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import { ConnectedServicesLaunchAuthIntentV1Schema } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
+import { ProviderModelIdSchema } from '../../providers/ids.js';
 export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from './sessionAttestedContextV1.js';
 
 /**
@@ -198,11 +199,18 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   /** Voice authoring resolves a spoken name before admitting an exact launch recipe. */
   spokenModelName: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Flat model authoring waits for the selected Project's Agent choice. */
-  modelSelectionInput: z.optional(z.strictObject({
-    modelId: z.string().check(z.trim(), z.minLength(1)),
-    providerConnectionId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
-    updatedAt: z.number().check(z.int(), z.nonnegative()),
-  })),
+  modelSelectionInput: z.optional(z.union([
+    z.strictObject({
+      modelId: z.string().check(z.trim(), z.minLength(1)),
+      providerConnectionId: z.optional(z.null()),
+      updatedAt: z.number().check(z.int(), z.nonnegative()),
+    }),
+    z.strictObject({
+      modelId: ProviderModelIdSchema,
+      providerConnectionId: z.string().check(z.trim(), z.minLength(1)),
+      updatedAt: z.number().check(z.int(), z.nonnegative()),
+    }),
+  ])),
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));

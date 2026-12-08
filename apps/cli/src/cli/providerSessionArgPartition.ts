@@ -380,12 +380,11 @@ export function partitionProviderSessionArgs(
     if (flag === '--model') {
       const raw = equalsValue ?? readRequiredNext(input, i, '--model', 'model id');
       if (!equalsValue) i += 1;
-      const normalized = normalizeOptionalValue(raw);
-      if (!normalized) {
+      if (!raw.trim()) {
         console.error(chalk.red('Invalid --model value: empty'));
         process.exit(1);
       }
-      modelId = normalized;
+      modelId = raw;
       if (opts.forwardModelFlag) {
         if (equalsValue !== undefined) {
           providerArgs.push(arg);
@@ -699,7 +698,7 @@ export function partitionProviderSessionArgs(
     permissionModeUpdatedAt,
     sessionModeId,
     sessionModeUpdatedAt,
-    modelId,
+    modelId: providerConnectionId == null ? modelId?.trim() : modelId,
     providerConnectionId: providerConnectionId ?? undefined,
     modelUpdatedAt,
     modelSelection,

@@ -504,6 +504,22 @@ describe('session.spawn_new canonical execution', () => {
     expect(inventoryLeaf).toMatchObject({ actionId: 'machines.agents.list', role: 'session_agent_inventory' });
   });
 
+  it('rejects a padded Provider model id from the public flat spawn Action before preparation', async () => {
+    const prepareSessionSpawnNewInput = vi.fn<NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>>(async () => {
+      throw new Error('Rejected input reached preparation');
+    });
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>();
+    const result = await createActionExecutor({ prepareSessionSpawnNewInput, sessionSpawnNew }).execute('session.spawn_new', {
+      ...canonicalInput,
+      modelSelectionInput: { providerConnectionId: 'pc_work', modelId: 'Vendor/Model With Space\r\n', updatedAt: 31 },
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { issues: expect.arrayContaining([
+      expect.objectContaining({ path: expect.arrayContaining(['modelSelectionInput']) }),
+    ]) } });
+    expect(prepareSessionSpawnNewInput).not.toHaveBeenCalled();
+    expect(sessionSpawnNew).not.toHaveBeenCalled();
+  });
+
   it.each(['agent', 'mcp', 'cli'] as const)('returns repairable directory validation facts on %s', async surface => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => {
       throw new Error('Invalid input must not create a Session');

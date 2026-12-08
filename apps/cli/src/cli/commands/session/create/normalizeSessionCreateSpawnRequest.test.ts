@@ -63,6 +63,14 @@ describe('normalizeSessionCreateSpawnRequest', () => {
   });
 
 
+  it.each([{ agentArgs: [] }, { agentArgs: ['--agent', 'agent:happier.agent.muse/muse'] }])(
+    'rejects padded Provider model argv through session create with Agent arguments $agentArgs', async ({ agentArgs }) => {
+      const parsed = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
+        '--model', 'Vendor/Model With Space\r\n', '--provider-connection', 'pc_work', ...agentArgs]);
+      await expect(normalizeSessionCreateSpawnRequest(parsed.spawnRequest, createDeps())).rejects.toThrow('Invalid session create argument');
+    },
+  );
+
   it.each([
     ['not-a-target', 'claude', [], 'agent_target_parse_failed'],
     ['backend:pi', 'pi', [{ id: 'pi' }], 'agent_identity_unavailable'],

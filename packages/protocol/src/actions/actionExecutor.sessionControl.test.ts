@@ -2198,6 +2198,19 @@ describe('createActionExecutor (session control)', () => {
     });
   });
 
+  it.each([' model-a ', 'model-a\u0085b', 'model-a\ud800b'])(
+    'refuses a malformed Provider model id through session.model.set before a Session write: %j',
+    async modelId => {
+      const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
+      const result = await createExecutor({ sessionModelSet }).execute(
+        'session.model.set', { sessionId: 's1', providerConnectionId: 'pc_work', modelId },
+        { surface: 'cli', defaultSessionId: null },
+      );
+      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(sessionModelSet).not.toHaveBeenCalled();
+    },
+  );
+
   it('preserves the exact Team resource catalog selection through session.model.set', async () => {
     const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
     const executor = createExecutor({

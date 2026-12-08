@@ -297,8 +297,8 @@ export async function normalizeSessionCreateSpawnRequest(
     resolveAgentTarget(effectiveRequest, deps),
   ]);
   if (selectedProfile) assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
-  const modelId = nonEmptyString(request.modelId);
   const providerConnectionId = nonEmptyString(request.providerConnectionId);
+  const modelId = providerConnectionId ? request.modelId : nonEmptyString(request.modelId);
   if (providerConnectionId && !modelId) {
     invalidSessionCreateArgument('--provider-connection requires --model.');
   }

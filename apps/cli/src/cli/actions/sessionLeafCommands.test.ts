@@ -127,16 +127,22 @@ const CORRESPONDENCE: readonly Readonly<{
     input: { sessionId: 'session_1', modelId: 'gpt-5' },
   },
   {
-    argv: ['session', 'set-model', 'session_1', 'gpt-5', '--provider-connection', 'native'],
+    argv: ['session', 'set-model', 'session_1', ' Vendor/Model '],
+    pathLength: 2,
+    actionId: 'session.model.set',
+    input: { sessionId: 'session_1', modelId: ' Vendor/Model ' },
+  },
+  {
+    argv: ['session', 'set-model', 'session_1', ' gpt-5 ', '--provider-connection', 'native'],
     pathLength: 2,
     actionId: 'session.model.set',
     input: { sessionId: 'session_1', modelId: 'gpt-5', providerConnectionId: null },
   },
   {
-    argv: ['session', 'set-model', 'session_1', 'gpt-5', '--provider-connection', 'connection_9'],
+    argv: ['session', 'set-model', 'session_1', 'Vendor/Model With Space', '--provider-connection', 'connection_9'],
     pathLength: 2,
     actionId: 'session.model.set',
-    input: { sessionId: 'session_1', modelId: 'gpt-5', providerConnectionId: 'connection_9' },
+    input: { sessionId: 'session_1', modelId: 'Vendor/Model With Space', providerConnectionId: 'connection_9' },
   },
   {
     argv: ['session', 'archive', 'session_1'],
@@ -254,6 +260,19 @@ describe('migrated one-shot Session leaves', () => {
       expect(executions, argv.join(' ')).toEqual([]);
       expect(deps.readCredentialsFn, argv.join(' ')).not.toHaveBeenCalled();
       process.exitCode = 0;
+    }
+  });
+
+  it.each([
+    ['--provider-connection', 'pc_work'],
+    ['--input-json', '{"providerConnectionId":"pc_work"}'],
+  ])('rejects a padded Provider model id before dispatching set-model with %s', async (flag, value) => {
+    try {
+      const executions = await run(['session', 'set-model', 'session_1', 'Vendor/Model With Space\r\n', flag, value], 2);
+      expect(executions).toEqual([]);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = undefined;
     }
   });
 
