@@ -47,6 +47,24 @@ describe('server profiles without a default', () => {
     } finally { output.restore(); }
   });
 
+  it('reports a saved relay and an absent active profile when adding without --use', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await handleServerCommand([
+        'add', '--name', 'Saved', '--server-url', 'https://saved.example.test', '--yes', '--json',
+      ]);
+      const result = JSON.parse(output.logs.join('\n'));
+      expect(result).toMatchObject({
+        ok: true,
+        kind: 'server_add',
+        data: { created: { id: 'Saved' }, active: null, used: false },
+      });
+      expect(process.exitCode).toBe(0);
+      expect(await getActiveServerProfile({ required: false })).toBeNull();
+      expect(await listServerProfiles()).toMatchObject([{ id: 'Saved' }]);
+    } finally { output.restore(); }
+  });
+
   it('settles the native daemon service status task on a fresh Home', async () => {
     const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
     const { SYSTEM_TASK_PROTOCOL_VERSION } = await import('@happier-dev/protocol');

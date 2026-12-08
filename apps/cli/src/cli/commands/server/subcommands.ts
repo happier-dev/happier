@@ -401,13 +401,13 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   }
 
   const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse });
-  const active = shouldUse ? created : await getActiveServerProfile();
 
   if (json) {
+    const active = shouldUse ? created : await getActiveServerProfile({ required: false });
     await printJsonEnvelope({
       ok: true,
       kind: 'server_add',
-      data: { created: summarizeProfile(created), active: summarizeProfile(active), used: shouldUse },
+      data: { created: summarizeProfile(created), active: active ? summarizeProfile(active) : null, used: shouldUse },
     });
     return;
   }
