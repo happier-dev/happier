@@ -3,18 +3,6 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 type McpBridgeWindowLike = typeof globalThis;
 
 /**
- * Whether this bundle is a development build.
- *
- * The driver surface below is QA-only and every one of its commands drives real machine state, so
- * this reads the bundler's `__DEV__` global and **fails closed**: a bundle where the global is
- * absent is treated as production. `tauri dev` (what every MCP QA journey launches) serves the
- * Metro dev bundle, where it is `true`.
- */
-function isDevBuildBundle(): boolean {
-    return typeof __DEV__ === 'boolean' ? __DEV__ : false;
-}
-
-/**
  * Installs the QA driver surface `mcp-server-tauri` talks to — and only in a development build.
  *
  * `apps/ui/scripts/tauri-mcp-qa.md` states the intent ("dev-only … without affecting production
@@ -23,9 +11,10 @@ function isDevBuildBundle(): boolean {
  * durable Personal Home bootstrap mutation, stop the daemon, and uninstall the Personal Home
  * runtime. No product code reads `__MCP__`; only the QA scripts under `apps/ui/scripts/qa/` do.
  *
- * The driver module is loaded lazily inside the `__DEV__` guard rather than statically imported so
- * web browsers and production desktop builds never bundle or evaluate the QA driver and its
- * action-executor dependency chain at cold boot.
+ * One fail-closed dev-build decision gates the lazy dynamic import: a bundle where `__DEV__` is
+ * `false` or absent is treated as production, keeping the QA driver and its action-executor
+ * dependency chain off web cold boot and statically dead-code-eliminated from production desktop
+ * bundles.
  */
 export function maybeInstallTauriMcpBridge(options?: Readonly<{
     isDesktopShell?: boolean;
@@ -37,10 +26,7 @@ export function maybeInstallTauriMcpBridge(options?: Readonly<{
     if (!isDesktopShell) {
         return;
     }
-    if (!(options?.isDevBuild ?? isDevBuildBundle())) {
-        return;
-    }
-    if (typeof __DEV__ === 'boolean' && __DEV__) {
+    if (typeof __DEV__ === 'boolean' && __DEV__ && options?.isDevBuild !== false) {
         return import('./installTauriMcpWebviewDriverScripts').then(({ installTauriMcpWebviewDriverScripts }) => {
             installTauriMcpWebviewDriverScripts({
                 windowObj: options?.windowObj,
@@ -67,4 +53,3 @@ export function installTauriMcpBridgeOnce(options?: Readonly<{
     g[key] = true;
     return maybeInstallTauriMcpBridge(options);
 }
-

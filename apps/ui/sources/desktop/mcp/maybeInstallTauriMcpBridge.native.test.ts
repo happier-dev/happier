@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -84,5 +86,71 @@ describe('maybeInstallTauriMcpBridge native platform resolution', () => {
         expect(maybeInstallTauriMcpBridge({ isDesktopShell: false, isDevBuild: true, windowObj, documentObj })).toBeUndefined();
         expect(maybeInstallTauriMcpBridge({ isDesktopShell: true, isDevBuild: false, windowObj, documentObj })).toBeUndefined();
         expect(windowObj.__MCP__?.resolveRef).toBeUndefined();
+    });
+
+    it('enforces one dev-build gate at the owner and fails closed in production and non-dev bundles', async () => {
+        const webSource = readFileSync(resolve(here, 'maybeInstallTauriMcpBridge.ts'), 'utf8');
+        expect(webSource.match(/\btypeof\s+__DEV__\b/g)).toHaveLength(1);
+        expect(webSource).not.toContain('isDevBuildBundle');
+
+        // Production bundle (__DEV__ = false) statically eliminates the dynamic QA driver import.
+        const prodBundle = transformSync(webSource, {
+            loader: 'ts',
+            format: 'cjs',
+            minifySyntax: true,
+            define: { __DEV__: 'false' },
+        });
+        expect(prodBundle.code).not.toContain('installTauriMcpWebviewDriverScripts');
+
+        // Fail-closed admission refusal when __DEV__ is false or absent, even if isDevBuild: true is passed;
+        // and in dev (__DEV__ = true), isDevBuild: false still refuses while default dev desktop installs.
+        const runtimeBundle = transformSync(webSource, { loader: 'ts', format: 'cjs', supported: { 'dynamic-import': false } });
+        const runInBundle = (devGlobal: boolean | undefined) => {
+            let driverLoads = 0;
+            let driverInstalls = 0;
+            const mod: { exports: Record<string, unknown> } = { exports: {} };
+            const sandbox: Record<string, unknown> = {
+                exports: mod.exports,
+                module: mod,
+                require: (specifier: string) => {
+                    if (specifier === '@/utils/platform/desktopHost') {
+                        return { isDesktopHost: () => true };
+                    }
+                    if (specifier === './installTauriMcpWebviewDriverScripts') {
+                        driverLoads += 1;
+                        return {
+                            installTauriMcpWebviewDriverScripts: () => {
+                                driverInstalls += 1;
+                            },
+                        };
+                    }
+                    throw new Error(`Unexpected import: ${specifier}`);
+                },
+            };
+            if (devGlobal !== undefined) {
+                sandbox.__DEV__ = devGlobal;
+            }
+            runInNewContext(runtimeBundle.code, sandbox);
+            return {
+                maybeInstall: mod.exports.maybeInstallTauriMcpBridge as typeof maybeInstallTauriMcpBridge,
+                installOnce: mod.exports.installTauriMcpBridgeOnce as typeof installTauriMcpBridgeOnce,
+                counts: () => ({ driverLoads, driverInstalls }),
+            };
+        };
+
+        for (const devGlobal of [false, undefined] as const) {
+            const bundle = runInBundle(devGlobal);
+            const { windowObj, documentObj } = createBridgeTestHost();
+            expect(bundle.maybeInstall({ isDesktopShell: true, isDevBuild: true, windowObj, documentObj })).toBeUndefined();
+            expect(bundle.installOnce({ isDesktopShell: true, isDevBuild: true, windowObj, documentObj })).toBeUndefined();
+            expect(bundle.counts()).toEqual({ driverLoads: 0, driverInstalls: 0 });
+        }
+
+        const devBundle = runInBundle(true);
+        const { windowObj, documentObj } = createBridgeTestHost();
+        expect(devBundle.maybeInstall({ isDesktopShell: true, isDevBuild: false, windowObj, documentObj })).toBeUndefined();
+        expect(devBundle.counts()).toEqual({ driverLoads: 0, driverInstalls: 0 });
+        await devBundle.installOnce({ isDesktopShell: true, windowObj, documentObj });
+        expect(devBundle.counts()).toEqual({ driverLoads: 1, driverInstalls: 1 });
     });
 });
