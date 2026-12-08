@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   AutomaticStartupEntry,
@@ -10,6 +10,7 @@ import type {
 } from '@/diagnostics/doctorRepair';
 
 import { renderDoctorRepairReport } from './renderDoctorRepairReport';
+import { compactHomePath } from '@/ui/format/styles';
 import { warn } from '@happier-dev/cli-common/output';
 
 const cli: CurrentCliInfo = {
@@ -54,6 +55,44 @@ function makeReport(overrides: Partial<DoctorRepairReport> = {}): DoctorRepairRe
     ...overrides,
   };
 }
+
+describe('renderDoctorRepairReport invocation context', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([false, true])('shows the invocation context with findings: %s', (withFindings) => {
+    vi.stubEnv('HOME', '/home/me');
+    vi.stubEnv('USERPROFILE', '/home/me');
+    const findings: RepairFinding[] = withFindings ? [{
+      kind: 'cli_self_update_available',
+      severity: 'info',
+      autoApplyWithoutPrompt: false,
+      releaseChannel: 'dev',
+      currentVersion: '0.12.3',
+      latestVersion: '0.12.4',
+    }] : [];
+
+    const output = renderDoctorRepairReport(makeReport({ findings }), {
+      invocationContext: { activeServerId: 'staging-relay', happierHomeDir: '/home/me/.happier-isolated' },
+    }).join('\n');
+
+    expect(output).toContain('staging-relay');
+    expect(output).toContain('~/.happier-isolated');
+  });
+
+  it('compacts the Windows home without abbreviating a sibling directory', () => {
+    vi.stubEnv('HOME', 'C:\\Users\\me');
+    vi.stubEnv('USERPROFILE', 'C:\\Users\\me');
+    const invocationContext = { activeServerId: 'cloud', happierHomeDir: 'C:/Users/me\\.happier-isolated' };
+    const sibling = 'C:\\Users\\me-other\\.happier-isolated';
+
+    expect(compactHomePath(invocationContext.happierHomeDir)).toBe('~/.happier-isolated');
+    expect(renderDoctorRepairReport(makeReport(), { invocationContext }).join('\n'))
+      .toContain('~/.happier-isolated');
+    expect(renderDoctorRepairReport(makeReport(), {
+      invocationContext: { ...invocationContext, happierHomeDir: sibling },
+    }).join('\n')).toContain(sibling);
+  });
+});
 
 describe('renderDoctorRepairReport — clean state', () => {
   it('renders the 3-line "looks good" block when no findings', () => {
