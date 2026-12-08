@@ -766,6 +766,36 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     }
   });
 
+  it('preserves the protected Join prerequisite fact and remedy across the Action and Activity', async () => {
+    const { f, api, selected } = prepared;
+    const daemonUsername = f.identity.daemon.username;
+    f.identity.daemon.username = 'ops.admin';
+    try {
+      const snapshot = api.client.getMachineMetadataSnapshot();
+      if (snapshot.status !== 'ready') throw new Error('The public Machine metadata is unavailable');
+      expect(await api.client.compareAndSwapMachineMetadata({ expectedMetadataVersion: snapshot.metadataVersion,
+        metadata: { ...snapshot.metadata, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } } }))
+        .toMatchObject({ status: 'applied' });
+      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+        serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }));
+      const seenOperations = new Set((await api.listOperations()).items.map(operation => operation.operationId));
+
+      const { result, request } = await executeReviewedReachabilityConfigure(f, api, review);
+      const refusal = { ok: false, errorCode: 'native_check_unavailable', effectAttempted: false,
+        details: { failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable',
+          requiredFact: 'distinctAdministrator', remedy: expect.any(String) }, remedy: expect.any(String) } };
+      expect(result).toMatchObject(refusal);
+      expect(request.execution).toMatchObject(refusal);
+      const operation = (await api.listOperations()).items.find(candidate => !seenOperations.has(candidate.operationId)
+        && candidate.actionId === 'machines.reachability.configure');
+      expect(operation).toMatchObject({ state: 'failed', error: { errorCode: refusal.errorCode, details: refusal.details } });
+      expect(f.elevation.launches).toEqual([]);
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+      expect(await f.home.readConnectorGrantCount()).toBe(0);
+    } finally { f.identity.daemon.username = daemonUsername; await api.dispose(); }
+  });
+
   it('reviews a Switch then reauthenticates a new key once even when the native profile id stays the same', async () => {
     const { f, api, selected } = prepared;
     try {

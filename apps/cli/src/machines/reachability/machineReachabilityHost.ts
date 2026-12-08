@@ -75,9 +75,10 @@ const errorCode = (error: unknown) => error && typeof error === 'object' && 'cod
   ? error.code : 'machine_reachability_unavailable';
 
 function refuseMembershipElevation(result: Exclude<MachineElevatedResultV1, { outcome: 'applied' }>): never {
-  if (result.outcome === 'not_applied') return refuse(result.reasonCode);
   if (result.outcome === 'needs_attendance') return refuse(result.outcome);
-  return refuse(result.failure?.kind ?? result.outcome);
+  const { failure } = result;
+  const code = result.outcome === 'not_applied' ? result.reasonCode : failure?.kind ?? result.outcome;
+  return refuse(code, failure?.kind === code && failure.remedy ? { failure, remedy: failure.remedy } : undefined);
 }
 
 /** A public role code is a diagnostic, never a host-control exception. */
