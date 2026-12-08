@@ -18,6 +18,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
 import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from "@/app/plans/hostedUsageBucket";
+import { writeVerifiedAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import {
@@ -262,6 +263,16 @@ describe("plugin Account data erasure", () => {
     it('cancels every live Account Polar subscription before erasure and retries a provider failure', async () => {
         const accountId = 'polar-erasure-owner';
         await createPlainAccount(accountId);
+        const otherAccountId = 'polar-erasure-other';
+        await createPlainAccount(otherAccountId);
+        const vault = { productId: 'vault-product', tierId: 'vault_500gb', storageBytes: 500_000_000_000 } as const;
+        const vaultReadback = (owner: string) => db.simpleCache.findUnique({
+            where: { key: `billing.polar-backup-vault.v1:${owner}` },
+        });
+        await inTx(async tx => {
+            await writeVerifiedAccountBackupVaultInTx(tx, accountId, vault);
+            await writeVerifiedAccountBackupVaultInTx(tx, otherAccountId, vault);
+        });
         process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
         const subscriptions = [
             { id: 'plan-monthly', status: 'active', product_id: 'plan-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
@@ -284,9 +295,12 @@ describe("plugin Account data erasure", () => {
         });
         expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
         expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+        expect(await vaultReadback(accountId)).not.toBeNull();
         await finishPendingAccountErasures();
         expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'already-deleted' });
         expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
+        expect(await vaultReadback(accountId)).toBeNull();
+        expect(await vaultReadback(otherAccountId)).not.toBeNull();
     });
 
     it('keeps a retired Account whole and pending when the purge transaction fails, then completes it on resume', async () => {

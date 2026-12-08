@@ -38,7 +38,9 @@ export async function lockAlwaysOnCapacityInTx(tx: Tx, accountIds: readonly stri
 }
 
 export async function clearAccountPlanAddOnsInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return (await tx.simpleCache.deleteMany({ where: { key: cacheKey(accountId) } })).count > 0;
+    return (await tx.simpleCache.deleteMany({
+        where: { key: { in: [cacheKey(accountId), backupVaultCacheKey(accountId)] } },
+    })).count > 0;
 }
 
 /** Local, rebuildable projection of verified Polar readback. A changed product ID starts at zero. */
