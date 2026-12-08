@@ -41,7 +41,7 @@ export async function readSandboxWalletInTx(tx: Tx, accountId: string, now: Date
             createdAt: lease.createdAt })),
     ], now);
     const availableIncluded = included - active.reduce((sum, lease) => sum + lease.includedReservedCredits, 0);
-    const availablePurchased = purchased;
+    const availablePurchased = purchased.balance;
     return { availableIncluded, availablePurchased };
 }
 

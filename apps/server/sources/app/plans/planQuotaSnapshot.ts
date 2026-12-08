@@ -105,7 +105,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
                 && { backupVaultBytesEstimate: Number(vault.vaultBytes), backupVaultMeasuredDay: vault.dayKey }) },
         meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,
             baseLimit: limit === null ? null : Math.max(0, limit - granted), granted, limit,
-            remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds) }] };
+            remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds),
+            ...(voice.balance.packNextExpiry && { packNextExpiry: voice.balance.packNextExpiry }) }] };
 }
 
 export async function getPlanQuotaSnapshot(input: Readonly<{ accountId: string; env: NodeJS.ProcessEnv; now?: Date }>) {

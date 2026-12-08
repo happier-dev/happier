@@ -4,7 +4,7 @@ import { readHostedAccountLimitsInTx, type HostedAccountLimitsResult } from "@/a
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
-import { readVoicePackCreditSecondsInTx } from "./voicePackLedger";
+import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 
@@ -78,7 +78,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = selfHostedDefault ? maxSessionSeconds
         : monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
-    const packRemainingSeconds = await readVoicePackCreditSecondsInTx(tx, accountId, now,
+    const { balance: packRemainingSeconds, nextExpiry } = await readVoicePackBalanceInTx(tx, accountId, now,
         unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
     const maxConcurrentSessions = Math.max(
         entitlement.limits.voiceConcurrentSessions ?? Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1)),
@@ -94,6 +94,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         remainingSeconds,
         monthlyIncludedSeconds,
         packRemainingSeconds,
+        ...(nextExpiry && { packNextExpiry: { at: nextExpiry.at.toISOString(), amount: nextExpiry.amount } }),
         resetsAt: resetsAt.toISOString(),
         planId: entitlement.plan?.id ?? null,
         canPurchaseTopUp: Boolean(packOffers?.length),

@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterKindV1Schema } from './supporterV1.js';
 
@@ -325,6 +326,7 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     granted: z.int().check(z.minimum(0)),
     limit: z.nullable(z.int().check(z.minimum(0))),
     remaining: z.nullable(z.int().check(z.minimum(0))),
+    packNextExpiry: z.optional(voicePackExpirySchema),
   })),
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;

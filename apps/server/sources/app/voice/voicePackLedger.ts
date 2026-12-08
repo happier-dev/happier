@@ -16,8 +16,8 @@ export async function readKnownVoicePackOrderIds(accountId: string): Promise<rea
     return orders.flatMap(({ polarOrderId }) => polarOrderId === null ? [] : [polarOrderId]);
 }
 
-export async function readVoicePackCreditSecondsInTx(tx: Tx, accountId: string, now: Date = new Date(),
-    reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []): Promise<number> {
+export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: Date = new Date(),
+    reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []) {
     const entries = await tx.voicePackCreditEntry.findMany({ where: { accountId },
         select: { seconds: true, createdAt: true, polarOrderId: true } });
     return prepaidLotBalance([

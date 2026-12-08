@@ -20,7 +20,7 @@ function expiryFor(purchasedAt: Date): Date {
 }
 
 /** Oldest unspent grant expires first; a reversal tied to an order only revokes that order. */
-export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date): number {
+export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date) {
     const all: LotQueue = { lots: [], next: 0 };
     const byOrder = new Map<string, LotQueue>();
     for (const entry of [...entries].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()
@@ -49,5 +49,13 @@ export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date
             debit -= used;
         }
     }
-    return all.lots.reduce((sum, lot) => sum + (lot.expiresAt > now ? lot.remaining : 0), 0);
+    let balance = 0;
+    let nextExpiry: { at: Date; amount: number } | null = null;
+    for (const { remaining, expiresAt } of all.lots) {
+        if (remaining === 0 || expiresAt <= now) continue;
+        balance += remaining;
+        if (!nextExpiry || expiresAt < nextExpiry.at) nextExpiry = { at: expiresAt, amount: remaining };
+        else if (expiresAt.getTime() === nextExpiry.at.getTime()) nextExpiry.amount += remaining;
+    }
+    return { balance, nextExpiry };
 }

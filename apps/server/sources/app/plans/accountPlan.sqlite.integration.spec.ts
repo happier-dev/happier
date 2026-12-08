@@ -100,6 +100,25 @@ describe("Account plan state on a real database", () => {
         expect(unaffectedPlan.upcomingChange).toBeUndefined();
     });
 
+    it("projects the next remaining Voice pack expiration in the quota meter", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const now = new Date();
+        const purchasedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const first = purchasedAt < new Date("2026-12-07T00:00:00Z")
+            ? new Date("2026-12-07T00:00:00Z") : purchasedAt;
+        await db.voicePackCreditEntry.createMany({ data: [
+            { key: `test-pack:${account.id}:old`, accountId: account.id, seconds: 60, createdAt: purchasedAt },
+            { key: `test-pack:${account.id}:new`, accountId: account.id, seconds: 120, createdAt: new Date(purchasedAt.getTime() + 10 * DAY_MS) },
+            { key: `test-pack:${account.id}:debit`, accountId: account.id, seconds: -15, createdAt: first },
+        ] });
+        const result = AccountPlanResponseV1Schema.parse((await getPlan(account.id, "?includeQuota=1")).json());
+        const expiry = new Date(first);
+        expiry.setUTCFullYear(expiry.getUTCFullYear() + 1);
+        expect(result.quota?.meters.find(meter => meter.metric === "voice_seconds")).toMatchObject({
+            packNextExpiry: { at: expiry.toISOString(), amount: 45 },
+        });
+    });
+
     it("projects live plan counts and available sandbox credits only on quota reads", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
@@ -586,13 +605,13 @@ describe("Account plan state on a real database", () => {
         await db.voiceSessionLease.createMany({ data: [
             { accountId: account.id, periodKey: "2026-12", grantedBy: "subscription",
                 purpose: "dictation", reservedSeconds: 9, packReservedSeconds: 2,
-                expiresAt: new Date("2026-12-06T12:01:00.000Z") },
+                createdAt: new Date("2026-12-06T11:58:00.000Z"), expiresAt: new Date("2026-12-06T12:01:00.000Z") },
             { accountId: account.id, periodKey: "2026-12", grantedBy: "subscription",
                 purpose: "dictation", reservedSeconds: 10, packReservedSeconds: 1,
                 attestedDurationSeconds: 5, expiresAt: new Date("2026-12-06T11:59:00.000Z") },
         ] });
         await db.voicePackCreditEntry.create({ data: { key: `voice-sql:${account.id}`,
-            accountId: account.id, seconds: 10 } });
+            accountId: account.id, seconds: 10, createdAt: new Date("2026-12-06T11:00:00.000Z") } });
         const statements: string[] = [];
         const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
         onDbClientQuery(client, event => statements.push(event.query));
