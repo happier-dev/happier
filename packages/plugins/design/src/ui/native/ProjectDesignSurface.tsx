@@ -37,6 +37,7 @@ import type {
 } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DesignEvidenceV1Schema } from '../../sources/designEvidenceV1.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import {
   listDesignArtifacts,
@@ -723,17 +724,17 @@ export function ProjectDesignPage({
     }
   };
 
-  const go = useCallback((subPath: string) => {
+  const go = useCallback((subPath: string, launchOverride: DesignStudioLaunch = launch) => {
     setNotice(undefined);
-    void openDesignStudio(hostApi, subPath, launch).catch((error) =>
+    void openDesignStudio(hostApi, subPath, launchOverride).catch((error) =>
       setNotice(errorText(error, 'Design could not be opened.')),
     );
   }, [hostApi, launch]);
   const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
     go(designStudioRepoWorkPath(ref));
   }, [go]);
-  // One read of the checkout through `sources/extract`: unchanged says so here; changed opens the Studio's repo flow, which
-  // owns blending, review and saving the new revision.
+  // One read of the checkout through `sources/extract`: unchanged says so here; changed carries the validated evidence
+  // into Studio's repo flow so Studio blends and previews without extracting the checkout a second time.
   const refreshFromRepo = async (card: SystemCard) => {
     if (!project.checkout || refresh.state === 'reading') return;
     setRefresh({ state: 'reading' });
@@ -748,8 +749,14 @@ export function ProjectDesignPage({
         setRefresh({ state: 'current' });
         return;
       }
+      const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);
       setRefresh({ state: 'idle' });
-      go(designStudioProjectPath('create-repo'));
+      go(
+        designStudioProjectPath('create-repo'),
+        parsed.success && parsed.data.source === 'repo'
+          ? { ...launch, repoEvidence: parsed.data }
+          : launch,
+      );
     } catch (error) {
       setRefresh({ state: 'failed', message: errorText(error, 'The repo could not be read.') });
     }

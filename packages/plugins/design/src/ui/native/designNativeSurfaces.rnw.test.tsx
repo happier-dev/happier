@@ -21,6 +21,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { createPricingWork } from '../../testkit/pricingWork.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { readDesignStudioRoute } from '../designStudioRoutes.js';
@@ -937,6 +938,38 @@ describe('Project Design tab (native)', () => {
     extracted = 'rev-new';
     await view.press('Refresh from repo');
     expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
+  });
+
+  it('Refresh from repo carries validated repo evidence into Studio launch input so Studio skips a second extract', async () => {
+    const repoSystem = {
+      ...system,
+      provenance: [{ source: 'workspace:home/checkout', revision: 'rev-saved', attributes: ['color'] }],
+    };
+    const validEvidence = extractDesignEvidence({
+      source: 'repo',
+      locator: 'workspace:home/checkout',
+      revision: 'rev-new',
+      tokensCss: ':root{--primary:#C4471F;--background:#FBFAF8;--foreground:#1F1E1C}',
+    });
+    const view = await mount(
+      renderProject,
+      respond({
+        'artifact.get': () => ({
+          artifact: {
+            artifactId: 'northstar',
+            header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar' },
+            body: JSON.stringify(repoSystem),
+            ownerAccountId: 'person', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 2 },
+          },
+        }),
+        [DESIGN_ACTION_IDS.extract]: () => ({ evidenceRef: 'ev-repo-new', completeness: 'complete', evidence: validEvidence }),
+      }),
+      { target },
+    );
+    await view.press('Refresh from repo');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toHaveLength(1);
+    expect(view.opened).toEqual([studio('project/create-repo', { ...LAUNCH, repoEvidence: validEvidence })]);
   });
 
   it('says why Refresh from repo could not read the checkout', async () => {

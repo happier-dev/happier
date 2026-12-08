@@ -226,14 +226,36 @@ export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialSc
   return [...seen.values()];
 }
 
-/** The first page of `replies/inbox`: the most recent published posts and what their networks returned. */
-export async function readRepliesInbox(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialInboxEntry[]> {
-  const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesInbox), {}, { signal, machineAvailability: 'current' });
-  if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) {
+export type RepliesInboxPage = Readonly<{
+  items: readonly SocialInboxEntry[];
+  nextCursor: string | null;
+}>;
+
+/** One page of `replies/inbox`: published posts and what their networks returned, with its continuation cursor. */
+export async function readRepliesInbox(
+  host: PluginUiHostApi,
+  signal: AbortSignal,
+  cursor?: string | null,
+): Promise<RepliesInboxPage> {
+  const result: JsonValue = await host.executeAction(
+    socialRef(SOCIAL_ACTIONS.repliesInbox),
+    cursor ? { cursor } : {},
+    { signal, machineAvailability: 'current' },
+  );
+  if (
+    !result
+    || typeof result !== 'object'
+    || !('items' in result)
+    || !Array.isArray(result.items)
+    || ('nextCursor' in result && result.nextCursor !== null && typeof result.nextCursor !== 'string')
+  ) {
     throw new PluginError({ code: 'social_replies_unavailable' });
   }
   // The plugin's own Action result (`posting.ts` `repliesInbox`).
-  return result.items as unknown as readonly SocialInboxEntry[];
+  return {
+    items: result.items as unknown as readonly SocialInboxEntry[],
+    nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null,
+  };
 }
 
 const SEO_SITES_LIST = { pluginId: 'happier.seo', localId: 'sites/list' } as const;

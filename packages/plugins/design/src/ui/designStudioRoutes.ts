@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
+import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
 
 export type DesignProjectSystemFlow =
   | 'create'
@@ -103,6 +104,7 @@ export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 export type DesignStudioLaunch = Readonly<{
   project?: DesignStudioProject;
   socialDraft?: DesignSocialDraft;
+  repoEvidence?: DesignEvidenceV1;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
@@ -123,4 +125,11 @@ export function readDesignSocialDraft(
 ): DesignSocialDraft | undefined {
   const parsed = DesignSocialDraftSchema.safeParse(launchField(launchInput, 'socialDraft'));
   return parsed.success && parsed.data.text.trim() ? parsed.data : undefined;
+}
+
+export function readDesignRepoEvidence(
+  launchInput: unknown,
+): DesignEvidenceV1 | undefined {
+  const parsed = DesignEvidenceV1Schema.safeParse(launchField(launchInput, 'repoEvidence'));
+  return parsed.success && parsed.data.source === 'repo' ? parsed.data : undefined;
 }

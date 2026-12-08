@@ -4,6 +4,7 @@ import {
   Button,
   Collection,
   HappierStatusDot,
+  LoadingState,
   PageHeader,
   resolveHappierViewportClass,
   Row,
@@ -84,6 +85,12 @@ export type SocialPostsPageProps = Readonly<{
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
+  onTabChange?: (tab: SocialPostsTab) => void;
+  repliesPaging?: Readonly<{
+    hasMore: boolean;
+    loading: boolean;
+    loadMore: () => void;
+  }>;
   initialConditions?: readonly SocialCondition[];
   /** Which optional plugins were discovered; absent, each reads as not installed. */
   plugins?: SocialOptionalPlugins;
@@ -872,53 +879,69 @@ function RepliesTab(props: TabProps): ReactElement {
     () => new Map(entries.map((entry) => [entry.reply.id, entry])),
     [entries],
   );
-  return (
-    <Collection
-      model={model}
-      anatomy={anatomy}
-      accessibilityLabel={t('plugins.social.replies', 'Replies')}
-      presentation="list"
-      detail="auto"
-      minListWidth={MIN_LIST}
-      minDetailWidth={MIN_DETAIL}
-      preferredListRatio={0.45}
-      testID="social.replies"
-      search={{
-        label: t('plugins.social.search.replies', 'Search replies'),
-        placeholder: t('plugins.social.search.replies', 'Search replies'),
-        value: props.query,
-        onValueChange: props.onQuery,
-        conditions: filter,
-        testID: 'social.search',
-      }}
-      detailHeader={(key) => ({
-        title: byKey.get(String(key))?.reply.author.name ?? '',
-      })}
-      renderDetail={(key) => {
-        const entry = byKey.get(String(key));
-        return entry === undefined ? null : (
-          <PublishedPostDetail
-            post={entry.post}
-            clock={clock}
-            intents={intents}
-            mark={networkMark}
-            narrow={props.narrow}
-          />
-        );
-      }}
-      empty={
-        <SurfaceState
-          kind="empty"
-          placement="start"
-          title={t('plugins.social.replies.empty', 'No replies yet')}
-          description={t(
-            'plugins.social.replies.empty.description',
-            'Replies to your posts gather here, across every account.',
-          )}
-          testID="social.replies.empty"
-        />
-      }
+  if (entries.length === 0 && props.repliesPaging?.loading) {
+    return <LoadingState title={t('plugins.social.replies.loading', 'Reading replies')} />;
+  }
+  const loadMoreButton = props.repliesPaging?.hasMore ? (
+    <Button
+      title={t('plugins.social.replies.loadMore', 'Load more replies')}
+      variant="secondary"
+      size="small"
+      disabled={props.repliesPaging.loading}
+      onPress={props.repliesPaging.loadMore}
+      testID="social.replies.loadMore"
     />
+  ) : null;
+  return (
+    <Stack gap="medium">
+      <Collection
+        model={model}
+        anatomy={anatomy}
+        accessibilityLabel={t('plugins.social.replies', 'Replies')}
+        presentation="list"
+        detail="auto"
+        minListWidth={MIN_LIST}
+        minDetailWidth={MIN_DETAIL}
+        preferredListRatio={0.45}
+        testID="social.replies"
+        search={{
+          label: t('plugins.social.search.replies', 'Search replies'),
+          placeholder: t('plugins.social.search.replies', 'Search replies'),
+          value: props.query,
+          onValueChange: props.onQuery,
+          conditions: filter,
+          testID: 'social.search',
+        }}
+        detailHeader={(key) => ({
+          title: byKey.get(String(key))?.reply.author.name ?? '',
+        })}
+        renderDetail={(key) => {
+          const entry = byKey.get(String(key));
+          return entry === undefined ? null : (
+            <PublishedPostDetail
+              post={entry.post}
+              clock={clock}
+              intents={intents}
+              mark={networkMark}
+              narrow={props.narrow}
+            />
+          );
+        }}
+        empty={
+          <SurfaceState
+            kind="empty"
+            placement="start"
+            title={t('plugins.social.replies.empty', 'No replies yet')}
+            description={t(
+              'plugins.social.replies.empty.description',
+              'Replies to your posts gather here, across every account.',
+            )}
+            testID="social.replies.empty"
+          />
+        }
+      />
+      {loadMoreButton}
+    </Stack>
   );
 }
 
@@ -946,14 +969,16 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const [conditions, setConditions] = useState<readonly SocialCondition[]>(
     props.initialConditions ?? NO_CONDITIONS,
   );
+  const onTabChange = props.onTabChange;
   const onTab = useCallback((next: string) => {
     const chosen = TABS.find((candidate) => candidate === next);
     if (chosen === undefined) return;
     setTab(chosen);
+    onTabChange?.(chosen);
     // A filter belongs to the list it narrows: each tab opens on its own whole list.
     setConditions(NO_CONDITIONS);
     setQuery('');
-  }, []);
+  }, [onTabChange]);
   const header = (
     <PageHeader
       title={t('plugins.social.title', 'Social')}

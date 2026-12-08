@@ -6,11 +6,13 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { activate, manifest } from '../../manifest.js';
 
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import { DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
 
 beforeAll(() => {
@@ -289,5 +291,154 @@ describe('Design system sources and the run', () => {
         expect(onRefine).toHaveBeenCalledWith('Warmer');
         expect(view.container.querySelector('.dss-ask .st')?.textContent).toBe('Sent to your Session.');
         await view.unmount();
+    });
+});
+
+describe('ProjectDesignSystemFlow', () => {
+    const checkout = { serverId: 'home', workspaceId: 'ws-1', machineId: 'm-1', rootPath: '/repo' };
+    const project = { projectKey: 'landing', name: 'Landing', sourceId: 'src-1', checkout };
+
+    it('blocks Save to Project when Project Source read fails, avoids orphan artifacts, and attaches once the read recovers', async () => {
+        let sourceReadAttempts = 0;
+        let allowSourceRead = false;
+        const calls: string[] = [];
+        const onSaved = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            calls.push(id);
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) {
+                sourceReadAttempts += 1;
+                if (!allowSourceRead) throw new Error('Source temporarily unavailable');
+                return { ok: true, source: { id: 'src-1', revision: 7, attachments: [] } };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === 'artifact.create') return { artifactId: 'sys-1', revision: { headerVersion: 1, bodyVersion: 2 } };
+            if (id === DESIGN_ACTION_IDS.attach) return { source: { id: 'src-1', revision: 8, attachments: [] } };
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(
+            <ProjectDesignSystemFlow
+                executeAction={executeAction}
+                signal={new AbortController().signal}
+                serverId="home"
+                project={project}
+                flow="create-repo"
+                phone={false}
+                mode="light"
+                onSaved={onSaved}
+                onLeave={() => undefined}
+            />,
+        );
+        try {
+            await view.render();
+            await flush();
+            await act(async () => view.button('Extract').click());
+            await flush();
+            await act(async () => view.button('Save to Landing').click());
+            await flush();
+            expect(onSaved).not.toHaveBeenCalled();
+            expect(calls).not.toContain('artifact.create');
+            expect(calls).not.toContain(DESIGN_ACTION_IDS.attach);
+            expect(view.container.textContent).toContain('Source temporarily unavailable');
+
+            allowSourceRead = true;
+            await act(async () => view.button('Save to Landing').click());
+            await flush();
+            expect(sourceReadAttempts).toBe(3);
+            expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
+            expect(onSaved).toHaveBeenCalledWith('sys-1');
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('awaits an in-flight Project Source read before creating and attaching on Save to Project', async () => {
+        let resolveSource!: (value: unknown) => void;
+        const calls: string[] = [];
+        const onSaved = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            calls.push(id);
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) {
+                return new Promise(resolve => { resolveSource = resolve; });
+            }
+            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === 'artifact.create') return { artifactId: 'sys-2', revision: { headerVersion: 1, bodyVersion: 1 } };
+            if (id === DESIGN_ACTION_IDS.attach) return { source: { id: 'src-1', revision: 2, attachments: [] } };
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(
+            <ProjectDesignSystemFlow
+                executeAction={executeAction}
+                signal={new AbortController().signal}
+                serverId="home"
+                project={project}
+                flow="create-repo"
+                phone={false}
+                mode="light"
+                onSaved={onSaved}
+                onLeave={() => undefined}
+            />,
+        );
+        try {
+            await view.render();
+            await flush();
+            await act(async () => view.button('Extract').click());
+            await flush();
+            await act(async () => view.button('Save to Landing').click());
+            await flush();
+            expect(calls).not.toContain('artifact.create');
+            expect(onSaved).not.toHaveBeenCalled();
+
+            resolveSource({ ok: true, source: { id: 'src-1', revision: 1, attachments: [] } });
+            await flush();
+            expect(calls.filter(id => id === PROJECT_SOURCE_READ_ACTION_ID_V1)).toHaveLength(1);
+            expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
+            expect(onSaved).toHaveBeenCalledWith('sys-2');
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('reuses carried repo evidence without a second extract and still allows a fresh extract after going Back', async () => {
+        const calls: string[] = [];
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            calls.push(id);
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { id: 'src-1', revision: 1, attachments: [] } };
+            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(
+            <ProjectDesignSystemFlow
+                executeAction={executeAction}
+                signal={new AbortController().signal}
+                serverId="home"
+                project={project}
+                flow="create-repo"
+                initialRepoEvidence={repoEvidence}
+                phone={false}
+                mode="light"
+                onSaved={() => undefined}
+                onLeave={() => undefined}
+            />,
+        );
+        try {
+            await view.render();
+            await flush();
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extract)).toHaveLength(0);
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.blend)).toHaveLength(1);
+            expect(view.button('Save to Landing')).toBeTruthy();
+
+            await act(async () => view.button('Back').click());
+            await flush();
+            await act(async () => view.button('Extract').click());
+            await flush();
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extract)).toHaveLength(1);
+        } finally {
+            await view.unmount();
+        }
     });
 });

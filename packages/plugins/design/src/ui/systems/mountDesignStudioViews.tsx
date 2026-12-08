@@ -15,6 +15,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
   useDesignAppearance,
@@ -278,6 +279,7 @@ function ProjectFlow({
     serverId: string;
     project: DesignStudioProject;
     flow: DesignProjectSystemFlow;
+    initialRepoEvidence?: DesignEvidenceV1;
     onSaved(artifactId: string): void;
     onLeave(): void;
   }>) {
@@ -303,6 +305,7 @@ export type DesignStudioView =
       serverId: string;
       project: DesignStudioProject;
       flow: DesignProjectSystemFlow;
+      initialRepoEvidence?: DesignEvidenceV1;
       onSaved(artifactId: string): void;
       onLeave(): void;
     }>;

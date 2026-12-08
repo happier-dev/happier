@@ -3,7 +3,7 @@
  * see the result in the Soul preview, and save it to the Project. The native Project tab opens these with its Project
  * facts; the Project Source is read once here so the attachment is written against its current revision.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -16,7 +16,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resource
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { designHandoffOutcome } from '../designMessages.js';
+import { designHandoffOutcome, errorMessage } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
@@ -38,6 +38,7 @@ import type { DesignReference } from './designSystemsModel.js';
 type FlowView =
   | Readonly<{ kind: 'create'; references?: readonly DesignReference[] }>
   | Readonly<{ kind: 'registry'; addUrl?: boolean }>
+  | Readonly<{ kind: 'blending'; error?: string }>
   | Readonly<{ kind: 'preview'; outcome: DesignBlendOutcome }>;
 
 export type ProjectDesignSystemFlowProps = Readonly<{
@@ -46,6 +47,8 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   serverId: string;
   project: DesignStudioProject;
   flow: DesignProjectSystemFlow;
+  /** Validated repo evidence already extracted by Refresh from repo, avoiding a second checkout extraction. */
+  initialRepoEvidence?: DesignEvidenceV1;
   phone: boolean;
   mode: 'light' | 'dark';
   /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
@@ -55,11 +58,19 @@ export type ProjectDesignSystemFlowProps = Readonly<{
 }>;
 
 export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
-  const { executeAction, signal, serverId, project, phone } = props;
+  const { executeAction, signal, serverId, project, phone, initialRepoEvidence } = props;
   const options = useMemo(() => ({ signal }), [signal]);
-  const checkout = project.checkout
-    ? { projectKey: project.projectKey, workspace: project.checkout }
-    : undefined;
+  const checkout = useMemo(
+    () =>
+      project.checkout
+        ? { projectKey: project.projectKey, workspace: project.checkout }
+        : undefined,
+    [project.checkout, project.projectKey],
+  );
+  const repoRef = useMemo(
+    () => repoReference(project.name, checkout),
+    [checkout, project.name],
+  );
   const start: FlowView =
     props.flow === 'registry'
       ? { kind: 'registry' }
@@ -68,32 +79,61 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         : props.flow === 'create-repo'
           ? {
               kind: 'create',
-              references: [repoReference(project.name, checkout)],
+              references: [repoRef],
             }
           : { kind: 'create' };
-  const [view, setView] = useState<FlowView>(start);
-  const [source, setSource] = useState<ProjectSourceV1>();
+  const carriedRepoEvidence = props.flow === 'create-repo' ? initialRepoEvidence : undefined;
+  const [view, setView] = useState<FlowView>(
+    carriedRepoEvidence ? { kind: 'blending' } : start,
+  );
+  const sourceRef = useRef<ProjectSourceV1 | undefined>(undefined);
+  const sourceReadRef = useRef<Promise<ProjectSourceV1> | undefined>(undefined);
 
-  useEffect(() => {
-    if (!project.sourceId) return;
-    void executeAction(
-      PROJECT_SOURCE_READ_ACTION_ID_V1,
-      { serverId, sourceId: project.sourceId },
-      options,
-    ).then(
-      (result) => {
-        const read = result as {
+  const readProjectSource = useCallback((): Promise<ProjectSourceV1> => {
+    if (sourceRef.current) return Promise.resolve(sourceRef.current);
+    if (sourceReadRef.current) return sourceReadRef.current;
+    const read = Promise.resolve()
+      .then(() =>
+        executeAction(
+          PROJECT_SOURCE_READ_ACTION_ID_V1,
+          { serverId, sourceId: project.sourceId! },
+          options,
+        ),
+      )
+      .then((result) => {
+        if (isPluginActionApprovalRequestCreated(result)) {
+          throw new Error(
+            'Approve reading the Project before saving the design system.',
+          );
+        }
+        const parsed = result as {
           ok?: boolean;
           source?: ProjectSourceV1;
         } | null;
-        if (read?.ok && read.source && !signal.aborted) setSource(read.source);
-      },
-      () => undefined,
-    );
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one Project Source read when the flow opens
+        if (!parsed?.ok || !parsed.source) {
+          throw new Error(
+            `Could not read ${project.name} to attach the design system. Try saving again.`,
+          );
+        }
+        sourceRef.current = parsed.source;
+        return parsed.source;
+      })
+      .catch((error) => {
+        if (sourceReadRef.current === read) sourceReadRef.current = undefined;
+        throw error;
+      });
+    sourceReadRef.current = read;
+    return read;
+  }, [executeAction, options, project.name, project.sourceId, serverId]);
+
+  useEffect(() => {
+    if (!project.sourceId) return;
+    void readProjectSource().catch(() => undefined);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- warm one Project Source read when the flow opens
 
   const title = `${project.name} design system`;
   const save = async (outcome: DesignBlendOutcome) => {
+    const targetSource = project.sourceId ? await readProjectSource() : undefined;
     const created = (await executeAction(
       'artifact.create',
       {
@@ -108,14 +148,14 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       );
     if (!created.artifactId || !created.revision?.bodyVersion)
       throw new Error('The design system could not be saved.');
-    if (source) {
+    if (targetSource) {
       const attached = await executeAction(
         DESIGN_ACTION_IDS.attach,
         {
           serverId,
-          sourceId: source.id,
+          sourceId: targetSource.id,
           artifactId: created.artifactId,
-          expectedRevision: source.revision,
+          expectedRevision: targetSource.revision,
           revision: {
             kind: 'published',
             bodyVersion: created.revision.bodyVersion,
@@ -132,32 +172,73 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
     }
     props.onSaved(created.artifactId);
   };
-  const blendOne = async (
-    reference: DesignReference,
-    evidence: DesignEvidenceV1,
-  ) => {
-    const result = readBlendResult(
-      await executeAction(
-        DESIGN_ACTION_IDS.blend,
-        { evidence: [evidence] as unknown as JsonValue },
-        options,
-      ),
-    );
-    setView({
-      kind: 'preview',
-      outcome: {
-        result,
-        evidence: [evidence],
-        references: [reference],
-        evidenceOf: { [reference.id]: evidence.id },
-      },
+  const blendOne = useCallback(
+    async (reference: DesignReference, evidence: DesignEvidenceV1) => {
+      const result = readBlendResult(
+        await executeAction(
+          DESIGN_ACTION_IDS.blend,
+          { evidence: [evidence] as unknown as JsonValue },
+          options,
+        ),
+      );
+      if (signal.aborted) return;
+      setView({
+        kind: 'preview',
+        outcome: {
+          result,
+          evidence: [evidence],
+          references: [reference],
+          evidenceOf: { [reference.id]: evidence.id },
+        },
+      });
+    },
+    [executeAction, options, signal],
+  );
+
+  const blendCarriedRepo = useCallback(() => {
+    if (!carriedRepoEvidence) return;
+    setView({ kind: 'blending' });
+    void blendOne(repoRef, carriedRepoEvidence).catch((error) => {
+      if (!signal.aborted) {
+        setView({
+          kind: 'blending',
+          error: errorMessage(error, 'The design system could not be synthesized.'),
+        });
+      }
     });
-  };
+  }, [blendOne, carriedRepoEvidence, repoRef, signal]);
+
+  useEffect(() => {
+    if (!carriedRepoEvidence) return;
+    blendCarriedRepo();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- blend carried repo evidence once when opened from Refresh from repo
 
   return (
     <div className={`dce dss${phone ? ' ph' : ''}`}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
-      {view.kind === 'preview' ? (
+      {view.kind === 'blending' ? (
+        <div className="dss-col">
+          <button
+            type="button"
+            className="dce-btn ghost"
+            onClick={() => setView(start)}
+          >
+            Re-read repo
+          </button>
+          <p role={view.error ? 'alert' : 'status'}>
+            {view.error ?? 'Blending repository design system…'}
+          </p>
+          {view.error ? (
+            <button
+              type="button"
+              className="dce-btn primary"
+              onClick={blendCarriedRepo}
+            >
+              Retry
+            </button>
+          ) : null}
+        </div>
+      ) : view.kind === 'preview' ? (
         <DesignSoulPreview
           outcome={view.outcome}
           executeAction={executeAction}

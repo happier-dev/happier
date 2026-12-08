@@ -15,7 +15,7 @@ import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
@@ -596,7 +596,9 @@ export async function mountDesignPage(context: RenderContext) {
         if (!studioProject) showStatus('Open this from the Project’s Design tab.');
         else {
             const { name } = studioProject;
+            const initialRepoEvidence = route.flow === 'create-repo' ? readDesignRepoEvidence(launchInput) : undefined;
             showStudioView({ kind: 'project', serverId, project: studioProject, flow: route.flow,
+                ...(initialRepoEvidence ? { initialRepoEvidence } : {}),
                 onSaved: id => { void openSavedSystem(id).catch(unavailable); },
                 onLeave: () => { detachView?.(); showStatus(`Nothing was saved. Go back to ${name} to continue.`); } });
         }

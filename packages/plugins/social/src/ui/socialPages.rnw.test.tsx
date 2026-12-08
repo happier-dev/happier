@@ -1378,16 +1378,36 @@ describe('Growth: Social live published posts', () => {
     });
   }
 
-  it('fills the Replies tab from the reply inbox', async () => {
+  it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
     const reads: unknown[] = [];
     const page = await livePublished({ 'replies/inbox': (input) => {
       reads.push(input);
-      return { items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
-        status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }], nextCursor: null };
+      const cursor = (input as { cursor?: string } | null)?.cursor;
+      if (cursor === 'page-2') {
+        return {
+          items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+            status: 'available', replies: [{ id: 'c2', author: 'Riley', text: 'Second page reply' }], nextCursor: null }],
+          nextCursor: null,
+        };
+      }
+      return {
+        items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+          status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+        nextCursor: 'page-2',
+      };
     } });
+    // Default Queue tab does not trigger an eager inbox fetch.
+    expect(reads).toEqual([]);
     await page.press(await page.getByRole('tab', { name: 'Replies' }));
-    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
     expect(reads).toEqual([{}]);
+    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+    expect(byTestId('social.replies.loadMore')).toBeTruthy();
+
+    await page.press(await page.getByRole('button', { name: 'Load more replies' }));
+    expect(reads).toEqual([{}, { cursor: 'page-2' }]);
+    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+    expect(byTestId('social.replies')?.textContent).toContain('Second page reply');
+    expect(byTestId('social.replies.loadMore')).toBeNull();
   });
 
   it('shows the site visits published-metrics measured for the site the post links to, and not measured otherwise', async () => {

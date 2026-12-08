@@ -508,3 +508,42 @@ it('stages independent frame and asset writes concurrently before the atomic man
     // 3 frames (HTML + CSS each) + 1 new asset = 7 independent staged writes before work.json.
     expect(maxConcurrent).toBe(7);
 });
+
+it('routes public listRepo through the real repoList daemon handler for empty and populated checkouts', async () => {
+    const io = await checkout();
+    const address = { workspaceId: ref.workspaceId, machineId: ref.machineId };
+    let kit!: Awaited<ReturnType<typeof createPluginTestkit>>;
+    kit = await createPluginTestkit({
+        manifest: design.manifest,
+        module: design,
+        services: {
+            worktreeEnvironment: {
+                readDotenv: async () => undefined,
+                listDotenv: async () => undefined,
+                admitCheckout: async () => io.port,
+            },
+            actions: {
+                execute: async (actionId, input) => {
+                    if (typeof actionId === 'object' && actionId.localId === DESIGN_ACTION_IDS.repoList) {
+                        return kit.invokeAction(DESIGN_ACTION_IDS.repoList, input, { surface: 'plugin' });
+                    }
+                    throw new Error(`unexpected action: ${JSON.stringify(actionId)}`);
+                },
+            },
+        },
+    });
+    try {
+        const empty = await kit.invokeAction(DESIGN_ACTION_IDS.listRepo, address, { surface: 'cli' });
+        expect(DesignRepoListResultSchema.parse(empty)).toEqual({ works: [] });
+        expect(Object.keys(empty as Record<string, unknown>)).toEqual(['works']);
+
+        await copyDesignWorkToRepo(io.port, { ref, title: 'Catalog hero', work, media: { assets: [image] } });
+        const populated = await kit.invokeAction(DESIGN_ACTION_IDS.listRepo, address, { surface: 'cli' });
+        expect(DesignRepoListResultSchema.parse(populated)).toEqual({
+            works: [{ ref, title: 'Catalog hero' }],
+        });
+        expect(Object.keys(populated as Record<string, unknown>)).toEqual(['works']);
+    } finally {
+        await kit.dispose();
+    }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -21,10 +21,16 @@ import {
   type HistoryRow, type HostedCredentialChoice, type SocialSeoSite,
 } from './surfaceData.js';
 
-/** Stand-ins while there is nothing to read: no published post for the inbox, or no SEO site to name an environment. */
-const NO_REPLIES = async (): Promise<readonly SocialInboxEntry[]> => [];
+/** Stand-ins while there is nothing to read: no SEO site to name an environment, or no hosted credentials requested. */
 const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
+const INITIAL_INBOX_STATE = {
+  items: [] as readonly SocialInboxEntry[],
+  nextCursor: null as string | null,
+  loading: false,
+  error: null as unknown | null,
+  loaded: false,
+};
 
 type ScheduledCopyReceipt = ReturnType<typeof scheduledCopyUpdateReceipt.parse>;
 
@@ -92,14 +98,63 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const handoff = useComposeHandoff(hostApi, launchInput);
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
-  const [inboxRead, reloadInbox] = useSocialRead(hostApi, hasPublished ? readRepliesInbox : NO_REPLIES);
+  const [repliesOpened, setRepliesOpened] = useState(false);
+  const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
+  const inboxControllerRef = useRef<AbortController | null>(null);
+  const inboxLoadingRef = useRef(false);
+
+  const loadInboxPage = useCallback((cursor: string | null, append: boolean) => {
+    if (append && inboxLoadingRef.current) return;
+    inboxControllerRef.current?.abort();
+    const controller = new AbortController();
+    inboxControllerRef.current = controller;
+    inboxLoadingRef.current = true;
+    setInbox(current => ({ ...current, loading: true, error: null }));
+    void readRepliesInbox(hostApi, controller.signal, cursor).then(
+      page => {
+        if (controller.signal.aborted) return;
+        inboxLoadingRef.current = false;
+        setInbox(current => ({
+          items: append ? [...current.items, ...page.items] : page.items,
+          nextCursor: page.nextCursor,
+          loading: false,
+          error: null,
+          loaded: true,
+        }));
+      },
+      error => {
+        if (controller.signal.aborted) return;
+        inboxLoadingRef.current = false;
+        setInbox(current => ({ ...current, loading: false, error }));
+      },
+    );
+  }, [hostApi]);
+
+  useEffect(() => () => { inboxControllerRef.current?.abort(); }, []);
+
+  useEffect(() => {
+    if (!repliesOpened || !hasPublished || inbox.loaded || inbox.loading || inbox.error !== null) return;
+    loadInboxPage(null, false);
+  }, [hasPublished, inbox.error, inbox.loaded, inbox.loading, loadInboxPage, repliesOpened]);
+
+  const loadMoreInbox = useCallback(() => {
+    if (!inbox.nextCursor || inbox.loading) return;
+    loadInboxPage(inbox.nextCursor, true);
+  }, [inbox.loading, inbox.nextCursor, loadInboxPage]);
+
+  const retryInbox = useCallback(() => {
+    if (!hasPublished) return;
+    if (inbox.loaded && inbox.nextCursor) loadInboxPage(inbox.nextCursor, true);
+    else loadInboxPage(null, false);
+  }, [hasPublished, inbox.loaded, inbox.nextCursor, loadInboxPage]);
+
   const measured = analytics === 'available' && plugins?.seo === 'available';
   const [sitesRead] = useSocialRead(hostApi, plugins?.seo === 'available' ? readSeoSites : NO_SITES);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
   const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
-  const replies = inboxRead?.status === 'fulfilled' ? inboxRead.value : undefined;
+  const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
     [rows, accounts, analytics, replies]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
@@ -230,6 +285,8 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     published={published}
     clock={{ now, timeZone, locale }}
     networkMark={renderNetworkMark}
+    onTabChange={next => { if (next === 'replies') setRepliesOpened(true); }}
+    repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
       const row = rows.find(row => row.id === post.id);
       if (!row) return null;
@@ -268,8 +325,8 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       {handoff && handoff.refused > 0
         ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
           '{count} images from Design could not be attached. Send them again from Design.', { count: handoff.refused })} /> : null}
-      {inboxRead?.status === 'rejected'
-        ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={reloadInbox} /> : null}
+      {inbox.error !== null
+        ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
     </>}
