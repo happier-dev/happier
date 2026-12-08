@@ -1,4 +1,3 @@
-import axios from 'axios';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -18,6 +17,8 @@ import { openRealCodexMcpSession } from '../../../../../packages/plugins/codex/s
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import * as executableBoundary from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
+import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
+import axios from '@/api/client/credentialAxios';
 
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -25,7 +26,7 @@ import { createMcpOwnerRpcContext, MCP_TEST_HOME_ID } from './mcpServers.testkit
 
 // Only the Home HTTP/cache I/O boundaries are simulated. Reach, materialization,
 // the SDK probe and catalog CAS run their production implementations.
-vi.mock('axios', () => ({ default: { defaults: {}, get: vi.fn(), post: vi.fn(), isAxiosError: () => false } }));
+vi.mock('@/api/client/credentialAxios', () => ({ default: { defaults: {}, get: vi.fn(), post: vi.fn(), isAxiosError: () => false } }));
 vi.mock('@/api/client/serverHttpBaseUrl', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/client/serverHttpBaseUrl')>(),
   resolveServerHttpBaseUrl: () => 'https://home.example.test',
@@ -59,7 +60,7 @@ const catalog = { v: 1 as const, servers: [server], bindings: [{ id: 'on', serve
   enabled: true, target: { t: 'allMachines' as const }, createdAt: 1, updatedAt: 1 }] };
 
 function register(conflict = false, env: NodeJS.ProcessEnv = process.env, storedCatalog: McpServerCatalogV1 = catalog,
-  machineIsCurrent: () => boolean = () => true) {
+  machineIsCurrent: () => boolean = () => true, issueRequestAuth?: IssueMcpTestRequestAuth) {
   const writes: unknown[] = [];
   const committed: McpServerCatalogV1[] = [];
   let held = storedCatalog;
@@ -96,6 +97,7 @@ function register(conflict = false, env: NodeJS.ProcessEnv = process.env, stored
         verifyMachineAdmissionCurrent: async () => machineIsCurrent() }));
     } } as never,
     deps: { env, hostHomeServerIdentityId: MCP_TEST_HOME_ID, readCredentials: async () => ({ token: 'rpc-mcp-account', encryption: null }),
+      ...(issueRequestAuth ? { issueRequestAuth } : {}),
       bootstrapAccountSettingsContext: input => bootstrapAccountSettingsContext({ ...input,
         honorAccountSettingsModeEnv: false, deps: { resolveCachePath: resolveAccountSettingsCachePath,
           readCache: async () => null, writeCache: async () => undefined,
@@ -125,6 +127,18 @@ describe('Machine MCP Test pipeline', () => {
       expect(owner.writes).toEqual([]);
     } finally { await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve())); }
   }, 60_000);
+
+  it('preserves a missing signed OAuth credential through materialization as the typed sign-in repair', async () => {
+    const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture',
+      transport: 'http', remote: { url: 'https://mcp.example.test/path', headers: {}, auth: { kind: 'oauth' } },
+      env: {}, createdAt: 1, updatedAt: 1 }] }, () => true,
+    async () => { throw new Error('mcp_sign_in_required'); });
+
+    const result = await owner.test({ t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required' });
+    expect(owner.writes).toEqual([]);
+  });
 
   beforeEach(() => {
     resetInMemoryAccountSettingsContextForTests(); vi.mocked(axios.get).mockReset(); vi.mocked(axios.post).mockReset();

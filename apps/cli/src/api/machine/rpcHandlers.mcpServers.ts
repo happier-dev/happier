@@ -16,6 +16,7 @@ import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
+import { readMcpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
@@ -473,7 +474,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
           await assertCurrent();
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
-          return { ok: false, errorCode: 'materialization_failed', error: redactErrorText(error), durationMs };
+          const requestAuthFailure = readMcpRequestAuthFailureCode(error);
+          return { ok: false, errorCode: requestAuthFailure === 'mcp_sign_in_required'
+            ? requestAuthFailure : 'materialization_failed', error: redactErrorText(error), durationMs };
         }
 
         let probeCompleted = false;
