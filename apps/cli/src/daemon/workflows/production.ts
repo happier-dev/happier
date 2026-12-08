@@ -2654,8 +2654,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const startsOnInitialize = initial.checkpointEnvelope === null && !recoveryFailure;
     if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
     if (initial.checkpointEnvelope === null) {
-      // Each successful scheduled Run carries its private alert observation into
-      // the next root. Retention or explicit deletion resets this history.
+      // Completed Runs carry their private alert observation into the next root,
+      // including a Run whose alert was delivered before a later leaf failed.
+      // Retention or explicit deletion resets this history.
       let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
       if (claim.automationId && claim.automationCause?.kind === 'trigger'
         && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)).some(block =>
@@ -2664,7 +2665,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
         const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
           origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-          states: ['succeeded'], projection: 'membership', limit: 1,
+          states: ['succeeded', 'failed'], projection: 'membership', limit: 1,
         }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
         if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
         const priorRun = WorkflowRunListResultV1Schema.parse(listed.result).runs[0];

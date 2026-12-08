@@ -87,6 +87,25 @@ describe('hosted analytics Data View source', () => {
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) })))
             .toMatchObject({ status: 409, body: { ok: false, code: 'data_view_revision_invalidated' } });
 
+        // Retention points belong to one cohort row; they are bounded by the encrypted output size.
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('WITH actor_days AS')) {
+                return new Response(JSON.stringify({ cohortDay: 0, dayOffset: 0, actors: 1, dau: 0, wau: 0, mau: 0 }));
+            }
+            throw new Error('Unexpected ClickHouse query');
+        });
+        const retentionView = { ...view, hostedSourceCiphertext: encryptString(
+            ['storage', 'dataViews', owner.id, id], JSON.stringify({ operation: 'retention',
+                input: { serverId, environmentId: environment.id, since: input.since, until: input.until,
+                    dayOffsets: Array.from({ length: 1001 }, (_, index) => index) } }),
+        ) };
+        const retentionResult = await runHostedAnalyticsViewSource({ view: retentionView, expectedRevision: 3,
+            requesterAccountId: owner.id, env: process.env, signal: new AbortController().signal,
+            leaseExpiresAt: new Date(Date.now() + 20_000) });
+        expect(retentionResult).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });
+
         let queryStarted!: () => void;
         const querying = new Promise<void>(resolve => { queryStarted = resolve; });
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {

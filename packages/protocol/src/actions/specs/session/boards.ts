@@ -29,7 +29,7 @@ export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = la
   title: WORK_BOARD_ACTION_TITLES[id],
   description: id === 'boards.list'
     ? 'List this Home Account’s saved Boards, including their names, item references and layout. This reads Home Boards; session.board.get reads a Session’s own Board.'
-    : 'Replay a Board intent through its canonical Artifact. Supports create, delete, update, add_items, remove_item and set_positions; agent moves do not prune positions.',
+    : 'Replay a Board intent through its canonical Artifact. Supports create, delete, update, add_items, remove_item, set_positions, board_inputs to set Board-wide widget bindings, and board_inputs_reset to reset them; agent moves do not prune positions.',
   // An aggregate intent can delete a Board, so mutation approval uses the shared danger policy.
   safety: id === 'boards.list' ? 'safe' : 'danger',
   sideEffectClass: id === 'boards.list' ? 'read' : 'danger',
@@ -45,7 +45,7 @@ export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = la
     fields: id === 'boards.list' ? [] : [
     { path: 'boardId', title: 'Board id', widget: 'text', description: 'Optional; must match the intent target when supplied.' },
     { path: 'intent', title: 'Board intent', widget: 'json', required: true,
-      description: 'Use kind create, delete, update, add_items, remove_item or set_positions. References include kind and qualifiedId {serverId, id}.' },
+      description: 'Use kind create, delete, update, add_items, remove_item, set_positions, board_inputs {boardId, bindings, paths?} to set Board-wide widget bindings, or board_inputs_reset {boardId, paths?} to reset them. References include kind and qualifiedId {serverId, id}.' },
   ] },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
 })));

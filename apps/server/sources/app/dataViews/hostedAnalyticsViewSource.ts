@@ -35,13 +35,7 @@ function refuse(status: number, code: string): HostedAnalyticsViewSourceRefusal 
     return { status, body: { ok: false, code } };
 }
 
-function countArrayItems(value: unknown): number {
-    if (Array.isArray(value)) return value.length + value.reduce<number>((count, item) => count + countArrayItems(item), 0);
-    if (value !== null && typeof value === 'object') {
-        return Object.values(value).reduce<number>((count, item) => count + countArrayItems(item), 0);
-    }
-    return 0;
-}
+const RESULT_ROW_KEYS = { trend: 'buckets', breakdown: 'rows', retention: 'cohorts', funnel: 'steps' } as const;
 
 /** Execute a consented, revision-pinned native analytics source under the admitted Run requester. */
 export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSourceInput): Promise<HostedAnalyticsViewSourceSuccess | HostedAnalyticsViewSourceRefusal> {
@@ -76,7 +70,8 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
         ), aborted,
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
     if (response.body.ok === false) return refuse(response.status, response.body.code);
-    const rowCount = countArrayItems(response.body.result);
+    const rowKey = RESULT_ROW_KEYS[source.operation];
+    const rowCount = (response.body.result as Record<typeof rowKey, unknown[]>)[rowKey].length;
     if (rowCount > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
     const projectionCiphertext = encryptString(
         ['storage', 'dataViews', view.accountId, view.id, 'result'], JSON.stringify(response.body.result),
