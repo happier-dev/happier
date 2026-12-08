@@ -290,7 +290,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     const requestedServerId = readActionCliServerId(args, true);
     if (!environmentId || !requestedServerId) invalidInvokeArguments(usage);
     const { credentials, fixedServer, serverIdentityId, canonicalServerUrl } = await resolveActionCliCredentialTarget({
-      requestedServerId, requireServerIdentityId: true, deps,
+      requestedServerId, requireServerIdentityId: true, signal, deps,
     });
     if (!fixedServer || !serverIdentityId || !canonicalServerUrl) throw Object.assign(new Error('The selected Home identity is unavailable.'), {
       code: 'server_identity_unavailable',
@@ -412,6 +412,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     : await resolveActionCliCredentialTarget({
     requestedServerId,
     requireServerIdentityId: localInvocation?.requiresServerId === true,
+    signal,
     deps,
   });
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);

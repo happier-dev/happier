@@ -371,6 +371,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     ({ credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({
       requestedServerId,
       requireServerIdentityId: command.requiresServerId,
+      signal: params.signal,
       deps,
     }));
   } catch (error) {

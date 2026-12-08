@@ -235,3 +235,26 @@ it('reads the daemon-established Home identity for a separately resolved CLI Act
       .rejects.toMatchObject({ code: 'server_identity_unavailable' });
   });
 });
+
+it('treats --server-id naming the environment-selected Home as that Home when no profile is saved', async () => {
+  await withTempDir('happier-action-env-home-', async homeDir => {
+    envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: 'srv_env_home',
+      HAPPIER_SERVER_URL: 'https://env-home.example.test', HAPPIER_WEBAPP_URL: undefined,
+      HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+    reloadConfiguration();
+    const { getServerProfile } = await import('@/server/serverProfiles');
+    const { resolveActionCliCredentialTarget } = await import('./actionServerTarget');
+    await writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: 'env-home-second-device' });
+    const deps = { readCredentialsFn: readStoredCredentials,
+      readCredentialsForServerIdFn: readStoredCredentialsForServerId, getServerProfileFn: getServerProfile };
+
+    // A second signed-in CLI that never started a daemon has no saved profile for its env-pinned Home.
+    expect(await resolveActionCliCredentialTarget({ requestedServerId: 'srv_env_home', deps }))
+      .toEqual(await resolveActionCliCredentialTarget({ requestedServerId: null, deps }));
+    expect((await resolveActionCliCredentialTarget({ requestedServerId: 'srv_env_home', deps })).credentials)
+      .toMatchObject({ token: 'env-home-second-device' });
+    // Any other unsaved Home stays an argument error; nothing falls back to the active credential.
+    await expect(resolveActionCliCredentialTarget({ requestedServerId: 'srv_other_home', deps }))
+      .rejects.toMatchObject({ code: 'invalid_arguments', message: 'Server profile not found: srv_other_home' });
+  });
+});

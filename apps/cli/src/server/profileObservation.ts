@@ -1,11 +1,12 @@
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, type ServerProfile } from './serverProfiles';
 
-type ObservationParams = Readonly<{
-  profileId: string;
+type HomeObservationParams = Readonly<{
   serverUrl: string;
   token: string;
   signal?: AbortSignal;
 }>;
+
+type ObservationParams = HomeObservationParams & Readonly<{ profileId: string }>;
 
 type DescriptorOutcome = 'unavailable' | 'updated' | 'unchanged' | 'stale';
 
@@ -16,9 +17,8 @@ export type ServerProfileHomeObservation = Readonly<{
   serverIdentityId?: string;
 }>;
 
-/** Observes one authenticated Home, independently of optional descriptor publication. */
-export async function observeServerProfileHomeConnection(params: ObservationParams): Promise<ServerProfileHomeObservation> {
-  const profile = await getServerProfile(params.profileId);
+/** Observes invocation-scoped Home identity and checks any published descriptor. */
+export async function observeAuthenticatedHomeConnection(params: HomeObservationParams, expectedIdentityId?: string) {
   const [featuresClient, enrollment] = await Promise.all([
     import('@/features/serverFeaturesClient'),
     import('@/auth/terminalAuthEnrollmentClient'),
@@ -28,7 +28,6 @@ export async function observeServerProfileHomeConnection(params: ObservationPara
   });
   const serverIdentityId = snapshot.status === 'ready' && snapshot.provenance === 'authenticated'
     ? featuresClient.readServerIdentityIdFromFeaturesSnapshot(snapshot) ?? undefined : undefined;
-  const expectedIdentityId = profile.homeConnectionDescriptor?.homeServerIdentityId;
   if (serverIdentityId && expectedIdentityId && serverIdentityId !== expectedIdentityId) {
     throw new enrollment.TerminalAuthEnrollmentVerificationError(
       'HOME_AUTHORITY_MISMATCH', 'Authenticated Home identity does not match the selected Home',
@@ -37,6 +36,15 @@ export async function observeServerProfileHomeConnection(params: ObservationPara
   const observation = enrollment.resolveAuthenticatedExactHomeConnectionDescriptorObservation({
     snapshot, expectedHomeServerIdentityId: expectedIdentityId ?? serverIdentityId ?? '',
   });
+  return { observation, serverIdentityId };
+}
+
+/** Observes one authenticated Home, independently of optional descriptor publication. */
+export async function observeServerProfileHomeConnection(params: ObservationParams): Promise<ServerProfileHomeObservation> {
+  const profile = await getServerProfile(params.profileId);
+  const { observation, serverIdentityId } = await observeAuthenticatedHomeConnection(
+    params, profile.homeConnectionDescriptor?.homeServerIdentityId,
+  );
   if (observation.kind !== 'available') {
     return { profile, descriptorOutcome: 'unavailable', ...(serverIdentityId ? { serverIdentityId } : {}) };
   }

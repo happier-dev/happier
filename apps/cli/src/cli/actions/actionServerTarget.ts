@@ -1,7 +1,8 @@
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId, type getServerProfile } from '@/server/serverProfiles';
-import { observeServerProfileHomeConnection } from '@/server/profileObservation';
+import { observeAuthenticatedHomeConnection, observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { configuration } from '@/configuration';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { ACTION_CLI_SERVER_ID_FLAG } from './parseCommandInput';
 
@@ -59,6 +60,7 @@ export function readActionCliServerId(argv: readonly string[], acceptsServerId: 
 export async function resolveActionCliCredentialTarget(params: Readonly<{
   requestedServerId: string | null;
   requireServerIdentityId?: boolean;
+  signal?: AbortSignal;
   deps: ActionCliCredentialTargetDeps;
 }>): Promise<Readonly<{
   credentials: StoredCredentials | null;
@@ -90,7 +92,28 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     return { credentials, fixedServer: null,
       ...(serverIdentityId ? { serverIdentityId } : {}) };
   }
-  const selectedProfile = await readProfile(params.requestedServerId);
+  const selectedProfile = await readProfile(params.requestedServerId).catch((error: unknown) => {
+    // An environment-selected Home may have no saved profile (no daemon has run
+    // in this CLI home yet). Its exact active ID still names that Home.
+    if (params.requestedServerId === configuration.activeServerId && error instanceof Error
+      && 'code' in error && error.code === 'invalid_arguments') return null;
+    throw error;
+  });
+  if (!selectedProfile) {
+    const credentials = await params.deps.readCredentialsFn();
+    if (!credentials || !params.requireServerIdentityId) return { credentials, fixedServer: null };
+    // URL-selected Homes need the same authenticated identity as saved Homes.
+    const observedHome = await observeAuthenticatedHomeConnection({
+      serverUrl: resolveServerHttpBaseUrl(),
+      token: credentials.token,
+      signal: params.signal,
+    }).catch(() => null);
+    const serverIdentityId = observedHome?.serverIdentityId;
+    if (!serverIdentityId) {
+      throw Object.assign(new Error('The active Home has no verified server identity.'), { code: 'server_identity_unavailable' });
+    }
+    return { credentials, fixedServer: null, serverIdentityId };
+  }
   const credentials = await params.deps.readCredentialsForServerIdFn(selectedProfile.id);
   const prepared = await prepareProfile(selectedProfile, credentials);
   const profile = prepared.profile ?? selectedProfile;
