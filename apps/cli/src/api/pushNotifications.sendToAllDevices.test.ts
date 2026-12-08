@@ -97,7 +97,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     const pluginDelivery = vi.fn(async () => true);
     const dispatch = dispatchActivityNotificationAsync({
       settings, ...notificationCatalogFixture(settings),
-      expoPushSender: new PushNotificationClient('fixture', 'https://owner-home.example.test'),
+      expoPushSender: new PushNotificationClient('fixture', {}, 'https://owner-home.example.test'),
       pluginNotifications: {
         availableHostChannels: async () => [{ kind: 'plugin', value: 'fixture.delivery/notification', label: 'Fixture' }],
         sendHostNotification: pluginDelivery,
@@ -118,7 +118,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
 
   it('reports partial push acceptance without inventing complete success', async () => {
     sendPushNotificationsAsyncSpy.mockResolvedValueOnce([{ status: 'ok', id: 'accepted' }, { status: 'error', details: { error: 'MessageTooBig' } }]);
-    expect(await new PushNotificationClient('t').sendPushNotifications([
+    expect(await new PushNotificationClient('t', {}).sendPushNotifications([
       { to: 'ExponentPushToken[a]', body: 'Test' }, { to: 'ExponentPushToken[b]', body: 'Test' },
     ])).toMatchObject({ acceptedCount: 1, failedCount: 1 });
     expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Push service did not confirm acceptance for every recipient', { acceptedCount: 1, failedCount: 1 });
@@ -127,7 +127,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
   it('binds outgoing request metadata to the authenticated Account rather than caller data', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [{ id: 'phone', token: 'ExponentPushToken[a]' }] } });
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
-    await new PushNotificationClient(token).sendToAllDevicesAsync('Question', 'Your input is needed', { kind: 'user_action', accountId: 'spoofed' });
+    await new PushNotificationClient(token, {}).sendToAllDevicesAsync('Question', 'Your input is needed', { kind: 'user_action', accountId: 'spoofed' });
     expect(sendPushNotificationsAsyncSpy.mock.calls[0][0][0].data).toMatchObject({ accountId: 'account-a' });
   });
 
@@ -138,7 +138,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     [{ kind: 'text', questionKey: 'reply', allowEmpty: false }, 'happier.questionText.v1'],
   ])('selects the native question category at the remote Expo boundary: %s', async (questionAnswerV1, categoryId) => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [{ id: 'phone', token: 'ExponentPushToken[a]' }] } });
-    await new PushNotificationClient('t').sendToAllDevicesAsync('Question', 'Your input is needed', {
+    await new PushNotificationClient('t', {}).sendToAllDevicesAsync('Question', 'Your input is needed', {
       kind: 'user_action', sessionId: 'session', requestId: 'request', turnId: 'turn-a', questionAnswerV1,
     });
     expect(sendPushNotificationsAsyncSpy.mock.calls[0][0][0]).toMatchObject({ categoryId, data: { questionAnswerV1, turnId: 'turn-a' } });
@@ -148,7 +148,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[plugin]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
-    const sender = new PushNotificationClient('account-token', 'https://home.example.test');
+    const sender = new PushNotificationClient('account-token', {}, 'https://home.example.test');
     await sender.sendToAllDevicesAsync('Review', '', { v: 1, topic: 'plugin_session', accountId: 'owner',
       sessionId: 'session-bound', serverId: 'srv_home', serverUrl: 'https://home.example.test',
       pluginNotification: { pluginId: 'acme.tasks', categoryId: 'review', occurrenceId: 'current', clientRequestId: 'send-one' } });
@@ -161,7 +161,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[bound-home]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
-    const sender = new PushNotificationClient('account-token', 'http://127.0.0.1:43123', 'srv_home', 'https://home.example.test');
+    const sender = new PushNotificationClient('account-token', {}, 'http://127.0.0.1:43123', 'srv_home', 'https://home.example.test');
     await sender.sendToAllDevicesAsync('Review', 'Open review', { topic: 'account_notice' });
     expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toBe('http://127.0.0.1:43123/v1/push-tokens');
     expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
@@ -173,7 +173,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[guard]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
-    const sender = new PushNotificationClient('account-token', 'https://owner-home.example.test');
+    const sender = new PushNotificationClient('account-token', {}, 'https://owner-home.example.test');
     await sender.sendToAllDevicesAsync('Session will stop soon', 'Keep it running to continue.', {
       topic: 'guard_stop_warning', machineId: 'machine-1', sessionId: 'session-1', stopAt: 300_000,
       rule: 'memory_guard', notificationId: 'guard-stop:session-1:300000',
@@ -186,7 +186,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
 
   it('reports no delivery with an unbound sender or no tokens and permits the same Notify me request after repair', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: { tokens: [] } });
-    const sender = new PushNotificationClient('account-token', 'https://owner-home.example.test');
+    const sender = new PushNotificationClient('account-token', {}, 'https://owner-home.example.test');
     const settings = accountSettingsParse({});
     const params = {
       settings,
@@ -227,7 +227,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     };
     vi.mocked(axios.get).mockRejectedValueOnce(new Error('Home unavailable'));
     expect(await dispatchActivityNotificationAsync({ ...params,
-      expoPushSender: new PushNotificationClient('account-token', 'https://owner-home.example.test'),
+      expoPushSender: new PushNotificationClient('account-token', {}, 'https://owner-home.example.test'),
     })).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
     expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
 
@@ -235,7 +235,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[registered]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
     expect(await dispatchActivityNotificationAsync({ ...params,
-      expoPushSender: new PushNotificationClient('account-token', 'https://owner-home.example.test'),
+      expoPushSender: new PushNotificationClient('account-token', {}, 'https://owner-home.example.test'),
     })).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
   });
@@ -261,7 +261,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
         }
         const settings = accountSettingsParse({});
         const params = { settings, ...notificationCatalogFixture(settings),
-          expoPushSender: new PushNotificationClient('account-token', 'https://owner-home.example.test'),
+          expoPushSender: new PushNotificationClient('account-token', {}, 'https://owner-home.example.test'),
           pluginNotifications: null, channels: ['builtin:expo_push'],
           event: { topic: 'notify_me' as const, message: 'Digest ready', actionRequestId: `zero-accepted-${failure}` },
           nowMs: () => 50_000 };
@@ -295,7 +295,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     ]);
     const settings = accountSettingsParse({});
     const params = { settings, ...notificationCatalogFixture(settings),
-      expoPushSender: new PushNotificationClient('account-token', 'https://owner-home.example.test'),
+      expoPushSender: new PushNotificationClient('account-token', {}, 'https://owner-home.example.test'),
       pluginNotifications: null, channels: ['builtin:expo_push'],
       event: { topic: 'notify_me' as const, message: 'Digest ready', actionRequestId: `mixed-accepted-${error}` },
       nowMs: () => 50_000 };
@@ -325,7 +325,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       } } };
       return { status: 200, data: { tokens: [{ id: '1', token: 'ExponentPushToken[a]' }] } };
     });
-    const pushSender = new PushNotificationClient(token, 'https://owner-home.example.test');
+    const pushSender = new PushNotificationClient(token, {}, 'https://owner-home.example.test');
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -366,7 +366,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
   });
 
   it('removes the entire inline question mapping before bounding an oversized native message', async () => {
-    await new PushNotificationClient('t').sendPushNotifications([{
+    await new PushNotificationClient('t', {}).sendPushNotifications([{
       to: 'ExponentPushToken[a]', body: 'Which branch?\n1. Main\n2. ' + 'Long label'.repeat(600),
       categoryId: 'happier.questionChoices2.v1',
       data: { sessionId: 'session-1', requestId: 'question-1', turnId: 'turn-1',
@@ -382,7 +382,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [{ id: '1', token: 'ExponentPushToken[a]' }] } });
     const data = { sessionId: 's_1', requestId: 'p_1', kind: 'permission', tool: 'Bash' };
     const body = 'Run command: ' + '🧪漢字\n"'.repeat(1500);
-    await new PushNotificationClient('t', 'https://api.example.test').sendToAllDevicesAsync('Permission', body, data);
+    await new PushNotificationClient('t', {}, 'https://api.example.test').sendToAllDevicesAsync('Permission', body, data);
     const message = sendPushNotificationsAsyncSpy.mock.calls[0][0][0];
     expect(Buffer.byteLength(JSON.stringify(message), 'utf8')).toBeLessThanOrEqual(4096);
     expect(message.body).toMatch(/^Run command: /);
@@ -395,7 +395,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
   });
 
   it('bounds long titles and subtitles at the same outbound boundary', async () => {
-    const client = new PushNotificationClient('t');
+    const client = new PushNotificationClient('t', {});
     await client.sendPushNotifications([{ to: 'ExponentPushToken[a]', title: '🧪'.repeat(2000), subtitle: '漢'.repeat(2000), body: 'Body', data: { sessionId: 's_1' } }]);
     const message = sendPushNotificationsAsyncSpy.mock.calls[0][0][0];
     expect(Buffer.byteLength(JSON.stringify(message), 'utf8')).toBeLessThanOrEqual(4096);
@@ -403,7 +403,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
   });
 
   it('rejects oversized routing metadata without sending a corrupt route', async () => {
-    const client = new PushNotificationClient('t');
+    const client = new PushNotificationClient('t', {});
     await expect(client.sendPushNotifications([{ to: 'ExponentPushToken[a]', body: 'Body', data: { sessionId: 's'.repeat(5000) } }])).rejects.toThrow(/4096/);
     expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
   });
@@ -415,7 +415,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     ] } });
     // The common route fits. Adding the permitted Cloud origin takes it over the Expo budget.
     const sessionId = 's'.repeat(3950);
-    await new PushNotificationClient('t').sendToAllDevicesAsync('Title', 'Body', { sessionId });
+    await new PushNotificationClient('t', {}).sendToAllDevicesAsync('Title', 'Body', { sessionId });
     expect(sendPushNotificationsAsyncSpy.mock.calls[0][0]).toEqual([
       expect.objectContaining({ to: 'ExponentPushToken[b]', data: { sessionId } }),
     ]);
@@ -427,7 +427,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       ? [{ status: 'error', details: { error: 'MessageTooBig' } }]
       : [{ status: 'ok', id: 'oversize' }]);
     if (source === 'receipt') getPushNotificationReceiptsAsyncSpy.mockResolvedValueOnce({ oversize: { status: 'error', message: 'Fixture rejection', details: { error: 'MessageTooBig' } } });
-    await new PushNotificationClient('t').sendPushNotifications([{ to: 'ExponentPushToken[a]', body: 'Body' }]);
+    await new PushNotificationClient('t', {}).sendPushNotifications([{ to: 'ExponentPushToken[a]', body: 'Body' }]);
     expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
     expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Expo rejected oversized notification payload', { count: 1 });
   });
@@ -446,7 +446,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
           'credential-error': { status: 'error', message: 'Fixture rejection', details: { error: 'InvalidCredentials' } },
         });
       }
-      const result = new PushNotificationClient('t').sendToAllDevicesAsync('Title', 'Body');
+      const result = new PushNotificationClient('t', {}).sendToAllDevicesAsync('Title', 'Body');
       const rejected = expect(result).rejects.toThrow(/InvalidCredentials/);
 
       await vi.advanceTimersByTimeAsync(300_000);
@@ -472,7 +472,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'http://localhost:3005');
+    const client = new PushNotificationClient('t', {}, 'http://localhost:3005');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
     const [chunk] = sendPushNotificationsAsyncSpy.mock.calls[0] ?? [];
@@ -496,7 +496,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1', requestId: 'p_1', kind: 'permission' });
 
     const [chunk] = sendPushNotificationsAsyncSpy.mock.calls.at(-1) ?? [];
@@ -517,7 +517,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', {
       sessionId: 's_1',
       requestId: 'p_1',
@@ -541,7 +541,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', {
       sessionId: 's_1',
       requestId: 'p_1',
@@ -568,7 +568,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' }, {
       sound: null,
       priority: 'normal',
@@ -594,7 +594,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync(
       'Private launch title',
       'Body includes private-token',
@@ -654,7 +654,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     } satisfies LiveActivityRemoteUpdateRequestV1;
 
-    const client = new PushNotificationClient('t', 'https://api.example.test', 'server-a');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a');
     expect(typeof client.sendLiveActivityRemoteUpdateAsync).toBe('function');
     await client.sendLiveActivityRemoteUpdateAsync(request);
 
@@ -677,7 +677,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', {
       sessionId: 's_1',
       requestId: 'p_1',
@@ -701,7 +701,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
         },
       });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
     const [chunk] = sendPushNotificationsAsyncSpy.mock.calls.at(-1) ?? [];
@@ -736,7 +736,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     ] satisfies Array<{ status: string; details?: { error?: string } }>;
     sendPushNotificationsAsyncSpy.mockResolvedValueOnce(deviceNotRegisteredTickets);
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
     expect((axios as any).delete).toHaveBeenCalledWith(
@@ -775,7 +775,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
         { status: 'ok', id: 'receipt-live' },
       ]);
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
     expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(2);
@@ -809,7 +809,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     ]);
     (axios as any).delete.mockRejectedValueOnce(new Error('delete failed'));
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
     expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Failed to delete invalid push tokens', { failedCount: 1 });

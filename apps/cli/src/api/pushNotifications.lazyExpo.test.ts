@@ -24,10 +24,10 @@ import { PushNotificationClient } from './pushNotifications';
 
 describe('PushNotificationClient Expo SDK loading', () => {
   it('loads the Expo SDK once, at the first send, not when the push client module or client is created', async () => {
-    const client = new PushNotificationClient('t');
+    const client = new PushNotificationClient('t', {});
     expect(expoLoads.count).toBe(0);
     await client.sendPushNotifications([{ to: 'ExponentPushToken[a]', body: 'one' }]);
-    await new PushNotificationClient('t').sendPushNotifications([{ to: 'ExponentPushToken[b]', body: 'two' }]);
+    await new PushNotificationClient('t', {}).sendPushNotifications([{ to: 'ExponentPushToken[b]', body: 'two' }]);
     expect(expoLoads.count).toBe(1);
   });
 });

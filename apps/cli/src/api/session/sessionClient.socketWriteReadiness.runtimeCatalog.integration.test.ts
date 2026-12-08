@@ -1006,7 +1006,7 @@ describe('ApiSessionClient socket write readiness', () => {
         // Keep the IPC peer's channel dispatch real. This boundary fixture
         // supplies the private accepted response; daemon composition separately
         // proves that only source-backed Inbox acceptance produces that marker.
-        const push = new PushNotificationClient(token, serverUrl, configuration.activeServerId);
+        const push = new PushNotificationClient(token, {}, serverUrl, configuration.activeServerId);
         await dispatchActivityNotificationAsync({ settings,
           expoPushSender: push, fetchSessionNotificationContext: push.fetchSessionNotificationContext.bind(push),
           readAccountSessionDeliveryMutedScopes: push.readAccountSessionDeliveryMutedScopes.bind(push), pluginNotifications: null,

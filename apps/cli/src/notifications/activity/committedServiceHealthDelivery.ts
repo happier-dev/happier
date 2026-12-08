@@ -57,7 +57,7 @@ export function createCommittedServiceHealthDelivery(host: Readonly<{
       settings: settings.settings, event: opening, signal: input.signal,
       serviceHealthCommit: { receipt: input.receipt, machineId: host.machineId, controllerMachineId, alerts: input.alerts },
       isCurrent: async () => !input.signal.aborted && isActiveAccountSettingsSnapshotLifetimeCurrent(incumbent),
-      expoPushSender: pushSender ??= host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token,
+      expoPushSender: pushSender ??= host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token, { encryption: host.credentials.encryption },
         host.serverHttpBaseUrl, host.serverId, host.serverHttpBaseUrl),
     }));
     return { kind: 'attempted' as const };
@@ -101,7 +101,7 @@ export function registerDaemonCommittedServiceHealthDeliveryRpcHandler(rpc: RpcH
       const token = runtime.credentials.token;
       const { serverId, serverHttpBaseUrl: baseUrl } = runtime;
       if (!push || push.token !== token || push.serverId !== serverId || push.baseUrl !== baseUrl) {
-        push = { token, serverId, baseUrl, sender: new PushNotificationClient(token, baseUrl, serverId, baseUrl) };
+        push = { token, serverId, baseUrl, sender: new PushNotificationClient(token, { encryption: runtime.credentials.encryption }, baseUrl, serverId, baseUrl) };
       }
       return push.sender;
     };

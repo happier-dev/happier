@@ -2988,7 +2988,7 @@ describe('production workflow coordinator', () => {
     const release = publishServerHttpRuntimeOrigin('https://active-home.example.test/', 'https');
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { tokens: [] } });
     try {
-      const client = createWorkflowRunPushNotificationClient('token-1');
+      const client = createWorkflowRunPushNotificationClient({ token: 'token-1', encryption: null });
       await expect(client.fetchPushTokens()).resolves.toEqual([]);
       expect(get).toHaveBeenCalledWith(
         'https://active-home.example.test/v1/push-tokens',

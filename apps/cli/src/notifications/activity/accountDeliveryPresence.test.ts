@@ -52,7 +52,7 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
     return { status: 204 };
   });
   const presence = createAccountDeliveryPresence({ token, serverHttpBaseUrl: home });
-  const push = new PushNotificationClient(token, home);
+  const push = new PushNotificationClient(token, {}, home);
   const routes = createAccountRunFollowRoutes({ credentials: { token, encryption: null },
     serverHttpBaseUrl: home, signal: new AbortController().signal });
   const occurrence = { v: 1 as const, source };
@@ -141,7 +141,7 @@ it('reads registration routing once while the daemon observation is current and 
   const expo = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync').mockResolvedValue([{ status: 'ok', id: 'ticket' }]);
   const receipts = vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
   const presence = createAccountDeliveryPresence(scope);
-  const push = new PushNotificationClient(scope.token, scope.serverHttpBaseUrl);
+  const push = new PushNotificationClient(scope.token, {}, scope.serverHttpBaseUrl);
   try {
     await presence.refresh();
     await expect(push.sendToAllDevicesAsync('First', 'Body')).resolves.toBe(true);

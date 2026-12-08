@@ -156,4 +156,24 @@ describe("expoBackgroundWakeProvider", () => {
         });
         expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
     });
+
+    it("forwards the sealed full state opaquely beside the status-only state", async () => {
+        const mod = await loadProviderModule();
+        if (!mod) throw new Error("provider missing");
+        const encryptedContentStateV1 = { v: 1, key: "account_notice", envelope: "ZW52ZWxvcGU=", payload: "cGF5bG9hZA==" } as const;
+        const request = LiveActivityRemoteUpdateRequestV1Schema.parse({
+            v: 1, requestId: "wake-sealed", createdAt: 1_800_000_000_000, transportMode: "background_wake_best_effort",
+            activityKey: { serverId: "server-1", sessionId: "session-1", activityName: "HappierFocusLiveActivity" },
+            snapshotFingerprint: "fp-sealed", event: "update", encryptedContentStateV1,
+            contentState: {
+                version: 1, generatedAt: 1_800_000_000_000, staleAt: 1_800_000_600_000, sessionId: "session-1", title: "Happier",
+                subtitle: null, previewText: null, statusText: "A Session needs you", attentionState: "permission_required",
+                defaultTarget: "happier://session/session-1", sessionTarget: "happier://session/session-1",
+                overflowCount: null, totalAttentionCount: null, allowActionButtons: false,
+            },
+        });
+        await mod.sendExpoBackgroundWakeLiveActivityUpdate({ expoPushToken: "ExponentPushToken[wake]", request });
+        const [message] = sendPushNotificationsAsyncSpy.mock.calls[0]![0] as Array<{ data: Record<string, unknown> }>;
+        expect(message!.data.encryptedContentStateV1).toEqual(encryptedContentStateV1);
+    });
 });

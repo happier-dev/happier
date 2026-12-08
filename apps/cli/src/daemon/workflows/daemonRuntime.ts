@@ -446,7 +446,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const openTarget = input.openManagedProjectWorkspace;
       const notifyCommittedTransition = createWorkflowRunCommittedNotificationHandler({
         secretSources: params.secretSources,
-        expoPushSender: createWorkflowRunPushNotificationClient(params.credentials.token),
+        expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
         followSource: { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl() },
       });
       return createProductionWorkflowRunCoordinator({
@@ -668,7 +668,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         storage,
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
           secretSources: params.secretSources,
-          expoPushSender: createWorkflowRunPushNotificationClient(params.credentials.token),
+          expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
         }),
         resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {

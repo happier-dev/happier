@@ -291,8 +291,10 @@ export async function applyLiveActivityBackgroundWakeTaskPayload(params: Readonl
     stateStore?: LiveActivityBackgroundWakeStateStore;
     liveActivityFactory?: LiveActivityFactory;
     readNativeSessionTarget?: () => string | null;
+    readAccountNoticeKey?: (serverId: string) => Promise<Uint8Array | null>;
 }>): Promise<LiveActivityBackgroundWakeTaskApplicationResult> {
-    const payload = readTaskPayload(params.payload);
+    const { openSealedLiveActivityWakeContent } = await import('./sealedWakeContent');
+    const payload = await openSealedLiveActivityWakeContent(readTaskPayload(params.payload), params.readAccountNoticeKey);
     const stateStore = params.stateStore ?? getDefaultStateStore();
     const activityInstanceKey = resolveLiveActivityBackgroundWakePayloadActivityInstanceKey(payload);
     const current = activityInstanceKey ? stateStore.read(activityInstanceKey) : null;

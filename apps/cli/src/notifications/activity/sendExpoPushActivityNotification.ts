@@ -12,6 +12,8 @@ export async function sendExpoPushActivityNotificationAsync(params: Readonly<{
   sender: ExpoPushActivityNotificationSender;
   deliveryOptions?: PushNotificationDeliveryOptions;
   previewBehavior?: AttentionPreviewBehavior;
+  /** The Account's "Only send encrypted notification content" choice. */
+  encryptedContentOnly?: boolean;
   nowMs?: number;
 }>): Promise<boolean> {
   const built = buildActivityNotificationContent(params.event, {
@@ -20,8 +22,12 @@ export async function sendExpoPushActivityNotificationAsync(params: Readonly<{
     previewBehavior: params.previewBehavior,
     ...(params.nowMs === undefined ? {} : { nowMs: params.nowMs }),
   });
-  if (params.deliveryOptions) {
-    return await params.sender.sendToAllDevicesAsync(built.title, built.body, built.data, params.deliveryOptions);
-  }
-  return await params.sender.sendToAllDevicesAsync(built.title, built.body, built.data);
+  return await params.sender.sendToAllDevicesAsync(built.title, built.body, built.data, {
+    ...params.deliveryOptions,
+    protection: {
+      topic: params.event.topic,
+      ...(params.previewBehavior ? { previewBehavior: params.previewBehavior } : {}),
+      encryptedContentOnly: params.encryptedContentOnly === true,
+    },
+  });
 }

@@ -92,7 +92,7 @@ export function createCliNotificationCatalogForHost(params: CliNotificationCatal
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { listActivityNotificationChannels } = await import("@/notifications/activity/dispatchActivityNotification");
         const items = await listActivityNotificationChannels({ ...await readNotificationContext(context.signal, options),
-          pushTokenReader: new PushNotificationClient(params.credentials.token,
+          pushTokenReader: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
             params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
             params.serverId ?? configuration.activeServerId),
           ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}) });
@@ -213,7 +213,7 @@ function createCliNotificationActionDepsForHost(
       }));
       const delivery = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
-        expoPushSender: new PushNotificationClient(params.credentials.token,
+        expoPushSender: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
           params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
           params.serverId ?? configuration.activeServerId),
         ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),

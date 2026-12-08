@@ -55,6 +55,9 @@ const encryptedDataKeyPurposes = [
 
 export type EncryptedDataKeyPurpose = typeof encryptedDataKeyPurposes[number];
 
+/** Purpose for Account notices and encrypted push content; readers derive the same purpose key. */
+export const ACCOUNT_NOTICE_DATA_KEY_PURPOSE = 'account-notice' satisfies EncryptedDataKeyPurpose;
+
 export function isEncryptedDataKeyPurpose(value: unknown): value is EncryptedDataKeyPurpose {
   return encryptedDataKeyPurposes.some(purpose => purpose === value);
 }

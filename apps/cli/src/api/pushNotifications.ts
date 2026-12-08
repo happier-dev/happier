@@ -4,6 +4,8 @@ import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import axios from '@/api/client/credentialAxios';
 import { boundExpoPushMessage } from './boundExpoPushMessage'
 import { logger } from '@/ui/logger'
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol'
+import { protectLiveActivityRequest, protectPushContent, type PushContentKeys } from './pushContentProtection'
 import type { Expo, ExpoPushErrorTicket, ExpoPushMessage, ExpoPushReceipt, ExpoPushTicket } from 'expo-server-sdk'
 import { withServerUrlInPushData } from './pushNotificationData'
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog'
@@ -40,6 +42,12 @@ export type PushNotificationDeliveryOptions = Readonly<{
     suppressIfComputerFocused?: boolean
     /** Lets fan-out continue while the caller retains responsibility for the final outcome. */
     onPushSettlementPending?: (settlement: Promise<boolean>) => void
+    /** Activity facts the content protection needs; see `protectPushContent`. */
+    protection?: Readonly<{
+        topic?: string
+        previewBehavior?: AttentionPreviewBehavior
+        encryptedContentOnly: boolean
+    }>
 }>
 
 type PushSubmission = Readonly<{
@@ -155,6 +163,13 @@ function sanitizeNotificationSubtitle(raw: string): string {
     return collapsed
 }
 
+/** Category and subtitle the client derives from a message's data. */
+export function resolvePushPresentationFacts(data: Readonly<Record<string, unknown>>): { categoryId?: string; subtitle?: string } {
+    const categoryId = resolveCategoryIdFromPushData(data)
+    const subtitle = resolveIosSubtitleFromPushData(data)
+    return { ...(categoryId ? { categoryId } : {}), ...(subtitle ? { subtitle } : {}) }
+}
+
 function resolveIosSubtitleFromPushData(data: Record<string, unknown> | undefined): string | undefined {
     const categoryId = resolveCategoryIdFromPushData(data)
     if (!categoryId) return undefined
@@ -173,6 +188,7 @@ function loadExpoSdk(): Promise<typeof import('expo-server-sdk')> {
 export class PushNotificationClient {
     private readonly environment = sessionProcessEnvironment()
     private readonly token: string
+    private readonly contentKeys: PushContentKeys
     private readonly baseUrl: string
     private readonly notificationServerUrl: string
     readonly serverId: string
@@ -182,11 +198,13 @@ export class PushNotificationClient {
 
     constructor(
         token: string,
+        contentKeys: PushContentKeys,
         baseUrl?: string,
         serverId: string = configuration.activeServerId,
         notificationServerUrl: string = baseUrl ?? configuration.serverUrl,
     ) {
         this.token = token
+        this.contentKeys = contentKeys
         this.baseUrl = baseUrl ?? resolveServerHttpBaseUrl()
         // Explicit finite targets keep their link fallback. Default Home HTTP
         // may use a process-local carrier that cannot be shared with a device.
@@ -482,24 +500,38 @@ export class PushNotificationClient {
 
             const accountId = readAccountIdFromToken(this.token)
             const { accountId: _untrustedAccountId, ...callerData } = data ?? {}
-            const scopedData = accountId ? { ...callerData, accountId } : callerData
+            const shown = await protectPushContent({
+                title,
+                body,
+                data: accountId ? { ...callerData, accountId } : callerData,
+                topic: options?.protection?.topic,
+                previewBehavior: options?.protection?.previewBehavior,
+                encryptedContentOnly: options?.protection?.encryptedContentOnly === true,
+                keys: this.contentKeys,
+                originalPresentation: resolvePushPresentationFacts(data ?? {}),
+                presentationFacts: resolvePushPresentationFacts,
+            })
+            const scopedData = shown.data
 
             // Create messages for all tokens
             const messages: ExpoPushMessage[] = tokens.map((token, index) => {
                 if (debugPush) logger.debug(`[PUSH] Creating message ${index + 1} for token`)
                 const baseUrl = normalizeClientServerUrl(token.clientServerUrl) ?? this.notificationServerUrl
-                const categoryId = resolveCategoryIdFromPushData(data);
-                const channelId = resolveAndroidChannelIdFromPushData(data, options);
-                const subtitle = resolveIosSubtitleFromPushData(data);
+                // Unprotected messages keep deriving presentation from the caller's data, as before.
+                const presentationData = shown.presentation ? scopedData : data;
+                const categoryId = shown.presentation?.categoryId ?? resolveCategoryIdFromPushData(presentationData);
+                const channelId = resolveAndroidChannelIdFromPushData(presentationData, options);
+                const subtitle = shown.presentation?.subtitle === null ? undefined : resolveIosSubtitleFromPushData(presentationData);
                 const message: ExpoPushMessage = {
                     to: token.token,
-                    title,
-                    body,
+                    title: shown.title,
+                    body: shown.body,
                     data: withServerUrlInPushData({ baseUrl, data: scopedData }),
                     priority: options?.priority ?? 'high',
                     categoryId,
                     channelId,
                     subtitle,
+                    ...(shown.presentation?.mutableContent ? { mutableContent: true } : {}),
                 }
                 const sound = options && Object.prototype.hasOwnProperty.call(options, 'sound')
                     ? options.sound
@@ -543,11 +575,15 @@ export class PushNotificationClient {
 
     async sendLiveActivityRemoteUpdateAsync(
         request: LiveActivityRemoteUpdateRequestV1,
+        options?: Readonly<{ encryptedContentOnly?: boolean }>,
     ): Promise<void> {
         try {
+            const shown = await protectLiveActivityRequest({
+                request, encryptedContentOnly: options?.encryptedContentOnly === true, keys: this.contentKeys,
+            });
             const response = await axios.post(
                 `${this.baseUrl}/v1/live-activity-remote-updates`,
-                request,
+                shown,
                 {
                     headers: {
                         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

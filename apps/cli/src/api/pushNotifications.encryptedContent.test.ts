@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import axios from 'axios';
+
+import { PUSH_NOTIFICATION_CATEGORY_IDS, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
+import { openLiveActivityContentStateV1 } from '@happier-dev/protocol/activity/live/liveActivityEncryptedContent';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, openEncryptedPushContentV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
+import { PushNotificationClient } from './pushNotifications';
+import type { PushContentKeys } from './pushContentProtection';
+import { sendAgentRequestPushNotificationAsync } from '@/settings/notifications/permissionRequestPush';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+
+// A fixed switched-on setup: encrypted notifications ship with PQC activation.
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), infoFile: vi.fn() } }));
+
+// Only Expo's network boundary is replaced; content building, protection and message assembly are real.
+const sent = vi.hoisted(() => vi.fn(async (chunk: unknown[]) => chunk.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({
+  __esModule: true,
+  Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    sendPushNotificationsAsync = sent;
+    async getPushNotificationReceiptsAsync() { return {}; }
+  },
+}));
+
+const accountId = 'push-encryption-account';
+const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+const contentRoot = Uint8Array.from({ length: 32 }, (_, index) => 200 - index);
+
+let requestCounter = 0;
+async function sendPermissionRequest(keys: PushContentKeys | undefined, encryptedContentOnly: boolean) {
+  const requestId = `request-${++requestCounter}`;
+  const sessionId = `s_${requestCounter}`;
+  const settings = accountSettingsParse({
+    notificationsSettingsV1: { requestIncludeMessageText: true },
+    attentionDeliveryPolicyV1: {
+      privacy: { encryptedContentOnly },
+      channels: { expo_push: { events: { permission_request: { previewBehavior: 'include_preview' } } } },
+    },
+  });
+  setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings,
+    settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+  const pushSender = new PushNotificationClient(token, keys ?? {}, 'https://owner-home.example.test');
+  await sendAgentRequestPushNotificationAsync({
+    pushSender, settings, sessionId, sessionTitle: 'Fix the login bug', requestId,
+    toolName: 'Bash', toolDetails: 'rm -rf build', kind: 'permission',
+  });
+  expect(sent).toHaveBeenCalledTimes(1);
+  return (sent.mock.calls[0]![0] as Array<Record<string, any>>)[0]!;
+}
+
+describe('PushNotificationClient encrypted notification content (PQC switched on)', () => {
+  beforeEach(() => {
+    sent.mockClear();
+    resetActiveAccountSettingsSnapshotForTests();
+    vi.spyOn(axios, 'delete').mockImplementation(vi.fn());
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (String(url).endsWith('/v2/account/session-delivery-mutes')) return { status: 200, data: { scopes: [] } };
+      const sessionMatch = /\/v2\/sessions\/([^/?]+)/.exec(String(url));
+      if (sessionMatch) return { status: 200, data: { session: createSessionNotificationContextFixture(sessionMatch[1]!) } };
+      return { status: 200, data: { tokens: [{ id: '1', token: 'ExponentPushToken[a]' }] } };
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+  });
+
+  it('shows generic text, keeps ids and actions in clear, and encrypts the content to the account-notice key', async () => {
+    const message = await sendPermissionRequest({ encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(contentRoot), recoveryLocator: new Uint8Array(32) } }, false);
+
+    expect(message).toMatchObject({ title: 'Happier', body: 'A session needs permission.', mutableContent: true,
+      categoryId: PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1 });
+    expect(message.subtitle).toBeUndefined();
+    expect(JSON.stringify(message)).not.toMatch(/login bug|rm -rf|Bash/);
+    expect(message.data).toMatchObject({ sessionId: expect.stringMatching(/^s_/), requestId: expect.stringMatching(/^request-/), accountId });
+
+    const { [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: sealed, serverUrl: _perToken, ...routing } = message.data;
+    const opened = await openEncryptedPushContentV1({ sealed, routing,
+      key: { kind: 'account_notice', selfWrappingKey: deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE) } });
+    expect(opened).toMatchObject({ title: 'Fix the login bug', subtitle: 'Bash', previewBehavior: 'include_preview', data: { tool: 'Bash' } });
+    expect(opened?.body).toContain('rm -rf build');
+  });
+
+  it('uses the Session data key when the sender has no content root', async () => {
+    const dataKey = Uint8Array.from({ length: 32 }, () => 7);
+    const message = await sendPermissionRequest({ readSessionDataKey: (sessionId) => sessionId.startsWith('s_') ? new Uint8Array(dataKey) : null }, true);
+
+    expect(message.data[ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]).toMatchObject({ v: 1, key: 'session' });
+    const { [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: sealed, serverUrl: _perToken, ...routing } = message.data;
+    expect(await openEncryptedPushContentV1({ sealed, routing, key: { kind: 'session', dataKey } })).toMatchObject({ title: 'Fix the login bug' });
+  });
+
+  it('sends content it cannot encrypt as today by default', async () => {
+    const asToday = await sendPermissionRequest(undefined, false);
+    expect(asToday).toMatchObject({ title: 'Fix the login bug', subtitle: 'Bash' });
+    expect(asToday.body).toContain('rm -rf build');
+    expect(asToday).not.toHaveProperty('mutableContent');
+  });
+
+  it('sends that content as generic text when the Account only allows encrypted content', async () => {
+    const generic = await sendPermissionRequest(undefined, true);
+    expect(generic).toMatchObject({ title: 'Happier', body: 'A session needs permission.',
+      categoryId: PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1 });
+    expect(generic.subtitle).toBeUndefined();
+    expect(generic.data).not.toHaveProperty(ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1);
+    expect(JSON.stringify(generic)).not.toMatch(/login bug|rm -rf|Bash/);
+  });
+});
+
+describe('Live Activity remote updates with encrypted notification content (PQC switched on)', () => {
+  const nowMs = Date.now();
+  const contentState = {
+    version: 1, generatedAt: nowMs, staleAt: nowMs + 600_000, sessionId: 's_la', title: 'Fix the login bug', subtitle: 'Bash',
+    previewText: 'rm -rf build', statusText: 'Permission required', attentionState: 'permission_required',
+    defaultTarget: 'happier://session/s_la', sessionTarget: 'happier://session/s_la',
+    overflowCount: null, totalAttentionCount: null, allowActionButtons: false,
+  } as const;
+  const request = {
+    v: 1, requestId: 'la-request', createdAt: nowMs, transportMode: 'direct_apns', event: 'update',
+    activityKey: { serverId: 'home', sessionId: 's_la', activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME },
+    snapshotFingerprint: 'sha256:full', contentState,
+    interruptiveAlert: { title: 'Fix the login bug', body: 'rm -rf build' },
+  } satisfies LiveActivityRemoteUpdateRequestV1;
+  const keys = { encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(contentRoot), recoveryLocator: new Uint8Array(32) } } as const;
+
+  async function post(encryptedContentOnly: boolean, contentKeys: PushContentKeys | undefined = { encryption: { ...keys.encryption, contentRoot: new Uint8Array(contentRoot) } }) {
+    const posted = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+    await new PushNotificationClient(token, contentKeys, 'https://owner-home.example.test')
+      .sendLiveActivityRemoteUpdateAsync(request, { encryptedContentOnly });
+    return posted.mock.calls[0]![1] as LiveActivityRemoteUpdateRequestV1;
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it('sends the update as today by default', async () => {
+    expect(await post(false)).toEqual(request);
+  });
+
+  it('moves the update to the encrypted wake: status-only in clear, the full state sealed for the app', async () => {
+    const sent = await post(true);
+    expect(sent.transportMode).toBe('background_wake_best_effort');
+    expect(JSON.stringify(sent)).not.toMatch(/login bug|rm -rf|Bash|sha256:full/);
+    if (sent.event !== 'update') throw new Error('Expected an update');
+    const opened = await openLiveActivityContentStateV1({ ...sent, encryptedContentStateV1: sent.encryptedContentStateV1,
+      selfWrappingKey: deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE) });
+    expect(opened).toEqual(contentState);
+  });
+
+  it('sends a generic wake when the sender holds no content root', async () => {
+    const sent = await post(true, {});
+    expect(sent.transportMode).toBe('background_wake_best_effort');
+    expect(sent).not.toHaveProperty('encryptedContentStateV1');
+    expect(JSON.stringify(sent)).not.toMatch(/login bug|rm -rf|Bash/);
+  });
+});

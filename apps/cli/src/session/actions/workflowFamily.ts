@@ -762,7 +762,7 @@ export function createCliWorkflowFamily(
               encryption: resolved.encryption,
               onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
                 operationContext: params.savedSecretOperationContext,
-                expoPushSender: createWorkflowRunPushNotificationClient(params.token),
+                expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.credentials?.encryption ?? null }),
               }),
               storage: { execute: async (operation, options) => await workflowRunStorage.execute(operation, {
                 ...options, publisherMachineId: run.machineId,

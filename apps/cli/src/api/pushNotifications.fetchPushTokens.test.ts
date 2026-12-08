@@ -28,7 +28,7 @@ describe('PushNotificationClient.fetchPushTokens', () => {
       HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS: cooldown,
     } }, async () => {
       await Promise.resolve();
-      return new PushNotificationClient('t', `https://session-${index}.example.test`);
+      return new PushNotificationClient('t', {}, `https://session-${index}.example.test`);
     })));
     vi.mocked(axios.get).mockRejectedValue(new Error('unavailable'));
     await Promise.all(clients.map(client => expect(client.fetchPushTokens()).rejects.toThrow('unavailable')));
@@ -46,7 +46,7 @@ describe('PushNotificationClient.fetchPushTokens', () => {
 
   it('passes a timeout (default) to axios.get', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [] } });
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
 
     await client.fetchPushTokens();
 
@@ -62,7 +62,7 @@ describe('PushNotificationClient.fetchPushTokens', () => {
     vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_TIMEOUT_MS', '1234');
 
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [] } });
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
 
     await client.fetchPushTokens();
 
@@ -86,7 +86,7 @@ describe('PushNotificationClient.fetchPushTokens', () => {
       response: { status: 500 },
     });
 
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
 
     await expect(client.fetchPushTokens()).rejects.toThrow('Failed to fetch push tokens: server failed');
     await expect(client.fetchPushTokens()).rejects.toThrow('Push token registration lookup unavailable during failure cooldown');
@@ -123,7 +123,7 @@ describe('focused computer push filtering', () => {
       throw new Error(`Unexpected notification HTTP path: ${path}`);
     });
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'focus-account' })).toString('base64url')}.signature`;
-    const client = new PushNotificationClient(token, 'https://api.example.test');
+    const client = new PushNotificationClient(token, {}, 'https://api.example.test');
     const settings = notificationSettingsFixture({
       attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: true },
       notificationChannelsV1: [{ id: 'phone-push', kind: 'expo_push', enabled: true }],
@@ -155,7 +155,7 @@ describe('focused computer push filtering', () => {
   });
   it('requests fresh focus filtering only for opted-in deliveries', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [] } });
-    const client = new PushNotificationClient('t', 'https://api.example.test');
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test');
     await client.sendToAllDevicesAsync('Ready', 'Ready', undefined, { suppressIfComputerFocused: true });
     expect(axios.get).toHaveBeenLastCalledWith('https://api.example.test/v1/push-tokens?suppressIfComputerFocused=1', expect.anything());
     await client.fetchPushTokens();

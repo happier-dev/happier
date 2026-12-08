@@ -33,6 +33,10 @@ function buildExpoBackgroundWakeMessage(params: SendExpoBackgroundWakeLiveActivi
             activityKey: params.request.activityKey,
             snapshotFingerprint: params.request.snapshotFingerprint,
             contentState: params.request.contentState ?? null,
+            // Sealed to the Account; the app opens it. The Home never reads it.
+            ...(params.request.event === "update" && params.request.encryptedContentStateV1
+                ? { encryptedContentStateV1: params.request.encryptedContentStateV1 }
+                : {}),
         },
     };
 }

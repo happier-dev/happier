@@ -66,7 +66,7 @@ export function capturePersonalFollowMessageFallback(params: Readonly<{
     if (!delivery || delivery.token !== credentials.token || delivery.server.serverId !== params.server.serverId
       || delivery.server.serverUrl !== params.server.serverUrl) {
       delivery = { token: credentials.token, server: params.server,
-        sender: new PushNotificationClient(credentials.token, params.server.serverUrl, params.server.serverId) };
+        sender: new PushNotificationClient(credentials.token, { encryption: credentials.encryption }, params.server.serverUrl, params.server.serverId) };
       pushBySessionLifetime.set(params.signal, delivery);
     }
     const push = delivery.sender;

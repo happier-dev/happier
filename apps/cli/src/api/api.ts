@@ -343,7 +343,7 @@ export class ApiClient {
 
   private constructor(credential: StoredCredentials) {
     this.credential = credential
-    this.pushClient = new PushNotificationClient(credential.token)
+    this.pushClient = new PushNotificationClient(credential.token, { encryption: credential.encryption })
     this.connectedServiceCredentialApi = createConnectedServiceCredentialApi(credential)
   }
 

@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '../../push/pushNotificationActions.js';
 import type { AttentionPreviewBehavior } from '../../account/settings/attentionDeliveryPolicy.js';
+import { EncryptedPushContentV1Schema } from '../../push/encryptedPushContentSchemaV1.js';
 import type { ActivitySurfaceItemKind } from '../../account/settings/accountSettings.js';
 import {
   readSessionPresentationStateWorkStatusV1,
@@ -545,6 +546,8 @@ const LiveActivityRemoteUpdateRequestUpdateV1Schema =
     event: z.literal('update'),
     contentState: HappierFocusLiveActivityContentStateV1Schema,
     interruptiveAlert: z.optional(LiveActivityInterruptiveAlertV1Schema),
+    /** The full state, sealed for the app's wake handler while `contentState` stays status-only. */
+    encryptedContentStateV1: z.optional(EncryptedPushContentV1Schema),
   })));
 
 const LiveActivityRemoteUpdateRequestEndV1Schema =
@@ -592,6 +595,11 @@ export function projectLiveActivityRemoteUpdateForPreview(
   ceiling: AttentionPreviewBehavior,
 ): LiveActivityRemoteUpdateRequestV1 {
   if (ceiling === 'include_preview' || !request.contentState) return request;
+  if (request.event === 'update' && request.encryptedContentStateV1) {
+    // A device below full preview never receives the sealed full state.
+    const { encryptedContentStateV1: _sealed, ...withoutSealed } = request;
+    return projectLiveActivityRemoteUpdateForPreview(withoutSealed, ceiling);
+  }
   const { contentState } = request;
   const sessionTarget = createActivityLiveSessionTarget(request.activityKey.sessionId, request.activityKey.serverId);
   const projected = restrictLiveActivityContentPreview({

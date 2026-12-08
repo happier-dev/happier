@@ -593,6 +593,7 @@ async function dispatchActivityNotification(params: Readonly<{
             ...(expoDecision.suppressIfComputerFocused === true ? { suppressIfComputerFocused: true } : {}),
           },
           previewBehavior: expoDecision.previewBehavior,
+          encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
           nowMs,
         });
         if (!settlementPending) completeChannel(accepted);
@@ -623,6 +624,7 @@ async function dispatchActivityNotification(params: Readonly<{
       await sendLiveActivityRemoteUpdate({
         request: liveActivityRequest,
         sender: params.liveActivityRemoteSender,
+        encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
       });
       outcome.deliveredChannels += 1;
       recordChannel('live_activity', 'live_activity');

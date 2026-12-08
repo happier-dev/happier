@@ -13043,7 +13043,7 @@ export async function startDaemonSessionControlRuntime(
             snapshot, readSourceSnapshot: getActiveAccountSettingsSnapshot, serverHttpBaseUrl: account.serverHttpBaseUrl,
             isCurrent: async () => personalSettingsLifetime === getActiveAccountSettingsSnapshotLifetimeToken() && await isCurrent(),
           }) : null;
-        const push = new PushNotificationClient(account.credentials.token, account.serverHttpBaseUrl, account.serverId);
+        const push = new PushNotificationClient(account.credentials.token, { encryption: account.credentials.encryption }, account.serverHttpBaseUrl, account.serverId);
         const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: account.accountId, credentials: account.credentials,
           serverId: account.serverId, serverHttpBaseUrl: account.serverHttpBaseUrl, machineId: params.machineId,
           installationId: installation.installationId, signal,

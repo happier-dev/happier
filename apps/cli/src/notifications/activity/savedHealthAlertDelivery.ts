@@ -118,7 +118,7 @@ export function createSavedHealthAlertTestReceiverForHost(host: SavedHealthAlert
             const notificationContext = await catalog.readContext(signal);
             const result = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => dispatchSavedHealthAlertTestAsync({
                 ...notificationContext, channel, signal, pluginNotifications,
-                expoPushSender: host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token, host.serverHttpBaseUrl, host.serverId),
+                expoPushSender: host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token, { encryption: host.credentials.encryption }, host.serverHttpBaseUrl, host.serverId),
             }));
             return { ...result, ...target };
         } catch (error) {

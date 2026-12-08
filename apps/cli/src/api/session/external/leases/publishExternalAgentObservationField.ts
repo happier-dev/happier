@@ -10,7 +10,7 @@ import { getSessionNotificationTitle } from '@/agent/runtime/notifications/sessi
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import {
     getActiveAccountSettingsSnapshot,
@@ -78,7 +78,7 @@ function hasSameDurableObservationLink(
 
 async function dispatchExternalSessionReadyNotification(
     input: ReadyNotificationInput,
-    home: Readonly<{ token: string; serverUrl: string }>,
+    home: Pick<StoredCredentials, 'token' | 'encryption'> & Readonly<{ serverUrl: string }>,
 ): Promise<void> {
     const settings = getActiveAccountSettingsSnapshot();
     const scopeKey = runWithServerHttpBaseUrl(home.serverUrl, () => resolveAccountSettingsScopeKeyForToken(home.token));
@@ -131,7 +131,7 @@ export function createExternalAgentObservationFieldPublisher(
         }
         const dispatchReadyNotification = params.dispatchReadyNotification
             ?? ((notification: ReadyNotificationInput) => dispatchExternalSessionReadyNotification(
-                notification, { token: credentials.token, serverUrl },
+                notification, { token: credentials.token, encryption: credentials.encryption, serverUrl },
             ));
 
         let reservedBoundaryId: string | null = null;

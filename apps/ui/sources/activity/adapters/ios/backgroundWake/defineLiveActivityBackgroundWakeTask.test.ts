@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealLiveActivityContentStateV1 } from '@happier-dev/protocol/activity/live/liveActivityEncryptedContent';
 
 import {
     buildHappierFocusLiveActivityIdentity,
@@ -312,6 +314,47 @@ describe('defineLiveActivityBackgroundWakeTask', () => {
             activityInstanceKey: liveActivityKey('server-a', 'session-1'),
             generatedAt: 500,
             snapshotFingerprint: 'fingerprint-current',
+        });
+    });
+
+    describe('encrypted Live Activity state', () => {
+        const contentRoot = Uint8Array.from({ length: 32 }, (_, index) => index + 3);
+        const activityKey = { serverId: 'server-a', sessionId: 'session-1', activityName: 'HappierFocusLiveActivity' } as const;
+        let counter = 0;
+        const randomBytes = (length: number) => Uint8Array.from({ length }, () => (counter++) & 0xff);
+
+        async function applySealed(readAccountNoticeKey: (serverId: string) => Promise<Uint8Array | null>) {
+            const mod = await loadModule();
+            if (!mod) throw new Error('module missing');
+            const storage = mod.createLiveActivityBackgroundWakeStateStore(createMemoryStorage());
+            storage.remember({ activityInstanceKey: liveActivityKey('server-a', 'session-1'), generatedAt: 500, snapshotFingerprint: 'fingerprint-current' });
+            const encryptedContentStateV1 = await sealLiveActivityContentStateV1({
+                request: { requestId: 'wake-1', activityKey },
+                contentState: createContentState({ title: 'Fix the login bug', previewText: 'rm -rf build', labels: undefined }) as never,
+                contentRoot, randomBytes,
+            });
+            const update = vi.fn(async (_snapshot: Record<string, unknown>) => undefined);
+            const result = await mod.applyLiveActivityBackgroundWakeTaskPayload({
+                payload: createWakePayload({ contentState: createContentState({ title: 'Happier' }), encryptedContentStateV1 }),
+                stateStore: storage,
+                readNativeSessionTarget: () => 'open-session:session-1?serverId=server-a',
+                readAccountNoticeKey,
+                liveActivityFactory: { getInstances: () => [{ update, end: vi.fn(async () => undefined) }] },
+            });
+            return { result, snapshot: update.mock.calls[0]?.[0] };
+        }
+
+        it('shows the full state it opens with the Account notice key', async () => {
+            const { result, snapshot } = await applySealed(async (serverId) =>
+                serverId === 'server-a' ? deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE) : null);
+            expect(result.action).toBe('apply_update');
+            expect(snapshot).toMatchObject({ title: 'Fix the login bug', previewText: 'rm -rf build' });
+        });
+
+        it('keeps the status-only state when the sealed state cannot be opened', async () => {
+            const { result, snapshot } = await applySealed(async () => deriveDataKeySelfWrappingKeyV1(contentRoot, 'session'));
+            expect(result.action).toBe('apply_update');
+            expect(snapshot).toMatchObject({ title: 'Happier', previewText: null });
         });
     });
 });

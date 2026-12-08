@@ -433,7 +433,7 @@ describe('session host', () => {
     const receipts = vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
     const controller = new AbortController();
     const routes = createAccountRunFollowRoutes({ credentials, serverHttpBaseUrl: origin, signal: controller.signal });
-    const push = new PushNotificationClient(token, origin);
+    const push = new PushNotificationClient(token, {}, origin);
     const facts = holdSessionNotificationFacts(token, sessionId);
     try {
       await expect(connection.admitted).resolves.toBe(true);

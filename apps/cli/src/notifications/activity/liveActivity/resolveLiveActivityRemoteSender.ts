@@ -4,7 +4,10 @@ import type { LiveActivityRemoteUpdateSender } from './sendLiveActivityRemoteUpd
 
 export type LiveActivityRemoteSenderCandidate = Readonly<{
   serverId?: string | null;
-  sendLiveActivityRemoteUpdateAsync?: (request: LiveActivityRemoteUpdateRequestV1) => Promise<unknown>;
+  sendLiveActivityRemoteUpdateAsync?: (
+    request: LiveActivityRemoteUpdateRequestV1,
+    options?: Readonly<{ encryptedContentOnly?: boolean }>,
+  ) => Promise<unknown>;
 }>;
 
 export function resolveLiveActivityRemoteSender(
@@ -15,6 +18,6 @@ export function resolveLiveActivityRemoteSender(
   if (!serverId || typeof send !== 'function') return null;
   return {
     serverId,
-    sendLiveActivityRemoteUpdateAsync: (request) => send.call(candidate, request),
+    sendLiveActivityRemoteUpdateAsync: (request, options) => send.call(candidate, request, options),
   };
 }

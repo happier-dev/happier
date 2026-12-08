@@ -2051,8 +2051,8 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   action?: import('./coordinator').WorkflowActionExecutor;
 }>;
 
-export function createWorkflowRunPushNotificationClient(token: string): PushNotificationClient {
-  return new PushNotificationClient(token);
+export function createWorkflowRunPushNotificationClient(credentials: Pick<StoredCredentials, 'token' | 'encryption'>): PushNotificationClient {
+  return new PushNotificationClient(credentials.token, { encryption: credentials.encryption });
 }
 
 export type WorkflowTriggerClaimSource =
@@ -2153,7 +2153,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   });
   const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler({
     secretSources: params.execution.secretSources,
-    expoPushSender: createWorkflowRunPushNotificationClient(params.token),
+    expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.execution.credentials.encryption }),
   });
   const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
     snapshot: RunStorageSnapshot; originalReason?: string;

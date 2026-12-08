@@ -44,7 +44,7 @@ describe('held Session notification facts', () => {
         // transport; keep it up so its pushes stay attached, as in a connected host.
         socket.disconnect = vi.fn(() => socket);
         socket.removeAllListeners = vi.fn(() => socket);
-        const push = new PushNotificationClient(token, resolveServerHttpBaseUrl());
+        const push = new PushNotificationClient(token, {}, resolveServerHttpBaseUrl());
         const turn = async () => {
             await push.fetchSessionNotificationContext(sessionId);
             await push.readAccountSessionDeliveryMutedScopes();

@@ -4167,6 +4167,43 @@ from the public SDK's browser surface does not pull the seal/open codec's
 Node-reachable dependency graph in behind it. The codecs consume and re-export the same
 constants, so a producer and a validator cannot disagree about a released size.
 
+### Encrypted push content (unreleased 0.3, ships with PQC activation)
+
+Owner: `packages/protocol/src/push/encryptedPushContentV1.ts`, applied by the CLI push
+sender at `apps/cli/src/api/pushContentProtection.ts`. Before PQC writer activation the
+sender keeps today's payloads byte for byte.
+
+- **Shape.** A push keeps routing ids (`serverId`, `accountId`, `sessionId`, `requestId`,
+  `turnId`, `runId`, `kind`, `type`, `topic`), navigation-only facts (`url`, `page`,
+  `machineId`, `artifactId`, `permissionId`, `primarySessionId`, `updateKind`,
+  `pluginNotification`, `activityEvent`), the action `categoryId`, `mutableContent` and generic
+  visible text in clear. Every other data field, plus the title, body and subtitle, moves
+  into `data.encryptedContentV1`.
+- **Keys.** `{v:1,key:'account_notice',envelope,payload}` carries a fresh 32-byte data key
+  wrapped SELF (tag `01`) under the Account-notice purpose (`ACCOUNT_NOTICE_DATA_KEY_PURPOSE`). Only Account devices hold that
+  purpose key, so the inline envelope cannot be forged. Readers reject any other envelope
+  tag. `{v:1,key:'session',payload}` uses the Session data key, for senders without the
+  content root. `payload` is base64 of `iv12 || AES-256-GCM ciphertext+tag16`.
+- **Binding.** The additional data is `happier:<domain>:v1` followed by one
+  `key=value` line per routing id, in the order above, with missing or non-string values
+  left empty. The domain is `push-content` for alerts and `live-activity-content` for
+  Live Activity state, so neither can be opened as the other.
+- **Fallback.** Content the sender cannot encrypt is sent as today, unless the Account's
+  `attentionDeliveryPolicyV1.privacy.encryptedContentOnly` is on, in which case it is
+  generic. Readers that fail to open the field show generic text. The notification
+  extension and Android service never receive the content root or the Account X-Wing key;
+  they hold only derived purpose keys in the prepared context.
+- **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
+  plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
+  background wake. Its `contentState` is the status-only projection, and
+  `encryptedContentStateV1` (domain `live-activity-content`, bound to
+  `serverId`/`sessionId`/`requestId`/`type`) carries the full state, which the app opens
+  with the Account-notice purpose key. The Home forwards the sealed state only to
+  targets whose preview ceiling is `include_preview`.
+- **Golden vectors** live in `encryptedPushContentV1.test.ts` and
+  `liveActivityEncryptedContent.test.ts`. The iOS and Android readers must pass these vectors before
+  the notification writers are activated.
+
 ### Account recipient bindings (development)
 
 `crypto/accountContentKeyBindingV1.ts` owns the shared Protocol signer and verifier.

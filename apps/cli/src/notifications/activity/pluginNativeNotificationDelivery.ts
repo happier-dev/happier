@@ -78,7 +78,7 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
         event: { topic: 'plugin_notification', title: request.title, eventId: request.eventId, data,
           ...(request.body === undefined ? {} : { body: request.body }), ...(request.type ? { type: request.type } : {}) },
         pluginNotifications: null,
-        expoPushSender: pushSender ??= new PushNotificationClient(params.credentials.token, params.serverHttpBaseUrl, params.serverId, params.serverUrl),
+        expoPushSender: pushSender ??= new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption }, params.serverHttpBaseUrl, params.serverId, params.serverUrl),
       });
     } catch (error) {
       if (error instanceof NotificationChannelCatalogUnavailableError && error.reason !== 'scope-retired') {
