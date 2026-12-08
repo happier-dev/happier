@@ -65,6 +65,8 @@ import {
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
 
+import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedDataViewAdmissionRefusal } from './automationValidation';
+
 export type AutomationRunAdmissionIneligibleReason =
     | ManagedMachineError['code']
     | "automationNotFound"
@@ -86,6 +88,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "observationOnly"
     | "concurrentRunLimitReached"
     | "hostedEventLimitReached"
+    | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE
     | "planConfigUnavailable";
 
 export type AutomationRunAdmissionResult =
@@ -459,7 +462,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
         | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
-    cloudPlacementReady: boolean;
+    cloudPlacementRefusal: 'target_unavailable' | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE | null;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
     const automation = params.automationsById.get(params.request.automationId);
@@ -467,7 +470,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
     const cloud = automation.cloudJobKind !== null;
     if (cloud) {
-        if (!params.cloudPlacementReady) return { kind: 'ineligible', reason: 'target_unavailable' };
+        if (params.cloudPlacementRefusal) return { kind: 'ineligible', reason: params.cloudPlacementRefusal };
         if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
         }
@@ -1096,9 +1099,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const dataViews = dataViewIds.length === 0 ? [] : await collectTxChunks(
         automationPortableQueryChunks({ values: dataViewIds, bindingsPerValue: 1, fixedBindings: 1 }),
         chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId,
-            invalidatedAt: null }, select: { id: true, revision: true } }),
+            invalidatedAt: null }, select: { id: true, revision: true, sourceKind: true } }),
     );
-    const dataViewRevisionById = new Map(dataViews.map(view => [view.id, view.revision] as const));
+    const dataViewAdmissionsById = new Map(dataViews.map(view => [view.id, {
+        revision: view.revision, refusal: readHostedDataViewAdmissionRefusal(view.sourceKind),
+    }] as const));
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));
     const scopedSessionIds = [...new Set(automations.flatMap(row =>
@@ -1217,6 +1222,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
         const cloudDataViewId = cloudAutomation?.cloudDataViewId;
+        const dataViewAdmission = cloudDataViewId ? dataViewAdmissionsById.get(cloudDataViewId) : undefined;
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
         const presetPlacement = !presetTarget ? undefined
             : presetPlacements.get(request.automationId) ?? { kind: 'unavailable' as const, reason: 'target_unavailable' as const };
@@ -1233,11 +1239,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,
-            cloudPlacementReady: cloudSiteId !== undefined && cloudSiteId !== null
-                ? cloudPlacementReadyBySite.get(cloudSiteId) === true
-                : cloudDataViewId !== undefined && cloudDataViewId !== null
-                    && cloudAutomation?.cloudDataViewRevision !== null
-                    && dataViewRevisionById.get(cloudDataViewId) === cloudAutomation?.cloudDataViewRevision,
+            cloudPlacementRefusal: cloudSiteId
+                ? cloudPlacementReadyBySite.get(cloudSiteId) ? null : 'target_unavailable'
+                : dataViewAdmission && dataViewAdmission.revision === cloudAutomation?.cloudDataViewRevision
+                    ? dataViewAdmission.refusal : 'target_unavailable',
         });
     });
 

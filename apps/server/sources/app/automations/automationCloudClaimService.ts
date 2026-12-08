@@ -7,8 +7,7 @@ import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { readScheduledSocialPostInTx } from '@/app/growth/growthStore';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import { SERVER_RUNTIME_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries';
+import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
@@ -197,10 +196,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     return { kind: 'skip' as const };
                 }
                 if (view.sourceKind === 'database_query') {
-                    const cap = readServerConfig(process.env, SERVER_RUNTIME_SERVER_CONFIG.HAPPIER_HOSTED_SQL_CONCURRENCY);
+                    const cap = readHostedSqlConcurrency();
                     if (cap === undefined) {
                         await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
-                            previousState, state: 'failed', errorCode: 'hosted_sql_concurrency_unavailable',
+                            previousState, state: 'failed', errorCode: HOSTED_SQL_CONCURRENCY_UNAVAILABLE,
                             now, revision: run.revision });
                         return { kind: 'skip' as const };
                     }

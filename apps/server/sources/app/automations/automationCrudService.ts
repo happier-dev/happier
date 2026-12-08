@@ -132,6 +132,7 @@ import {
     AutomationValidationError,
     parseAutomationScheduleInput,
     readLegacyExistingSessionTemplateAdmission,
+    readHostedDataViewAdmissionRefusal,
 } from "./automationValidation";
 import {
     assertAutomationExecutionInputEnvelopeOuterForMode,
@@ -5027,9 +5028,11 @@ async function assertCurrentCloudDataViewTargetTx(tx: Tx, accountId: string, tar
 }>): Promise<void> {
     const view = await tx.dataView.findFirst({
         where: { id: target.dataViewId, accountId, revision: target.revision, invalidatedAt: null },
-        select: { id: true },
+        select: { sourceKind: true },
     });
     if (!view) throw new AutomationValidationError('Hosted Data View target is unavailable');
+    const refusal = readHostedDataViewAdmissionRefusal(view.sourceKind);
+    if (refusal) throw new AutomationValidationError(refusal);
 }
 
 function resolveAutomationCreateTriggerInputs(input: AutomationUpsertInput): readonly AutomationTriggerCreateRequest[] {

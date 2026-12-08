@@ -1,5 +1,7 @@
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { z } from "zod/mini";
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { SERVER_RUNTIME_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries';
 import { AUTOMATION_INT_COLUMN_MAX } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
 import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIND, AutomationTemplateEnvelopeSchema, LegacyEncryptedAutomationTemplateEnvelopeSchema, LegacyPlainAutomationTemplateEnvelopeSchema } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
@@ -13,6 +15,17 @@ import type {
     AutomationLegacyTemplateEnvelopeAdmission,
     AutomationScheduleInput,
 } from "./automationTypes";
+
+export const HOSTED_SQL_CONCURRENCY_UNAVAILABLE = 'hosted_sql_concurrency_unavailable';
+
+export function readHostedSqlConcurrency() {
+    return readServerConfig(process.env, SERVER_RUNTIME_SERVER_CONFIG.HAPPIER_HOSTED_SQL_CONCURRENCY);
+}
+
+export function readHostedDataViewAdmissionRefusal(sourceKind: string) {
+    return sourceKind === 'database_query' && readHostedSqlConcurrency() === undefined
+        ? HOSTED_SQL_CONCURRENCY_UNAVAILABLE : null;
+}
 
 export class AutomationValidationError extends Error {
     readonly statusCode: number = 400;

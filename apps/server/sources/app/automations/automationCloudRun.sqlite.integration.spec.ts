@@ -201,6 +201,54 @@ describe('Cloud Automation occurrence', () => {
             cloudScheduledPostId: scheduledPostId, assignments: [] }]);
     });
 
+    it.each(['creation', 'run admission'] as const)('refuses hosted SQL at %s before consuming an event when the cap is absent', async boundary => {
+        const now = new Date();
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '1' };
+        harness.resetEnv({ ...env, HAPPIER_HOSTED_SQL_CONCURRENCY: boundary === 'creation' ? '' : '1' });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
+            plan: 'pro', planSource: 'manual' } });
+        const artifact = await createViewArtifact(account.id, 1);
+        const view = await db.dataView.create({ data: {
+            accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'database_query',
+            sourceRef: { kind: 'saved_database_query' }, revision: 1,
+            hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const payload = {
+            automationId: randomUUID(), name: 'Hosted SQL view', enabled: true, assignments: [],
+            cloudDataView: { dataViewId: view.id, revision: view.revision },
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                    executionTarget: { kind: 'detached_run' }, inlineDefinition: {
+                        version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                            input: { message: { kind: 'literal', value: 'Hosted SQL view' } } }],
+                    } } } },
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: now.getTime() + 60_000 },
+            } }],
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const create = () => app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': account.id }, payload });
+            if (boundary === 'creation') {
+                const refused = await create();
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toEqual({ error: 'hosted_sql_concurrency_unavailable' });
+                return;
+            }
+            const accepted = await create();
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.safeParse(accepted.json()).success).toBe(true);
+        });
+
+        harness.resetEnv({ ...env, HAPPIER_HOSTED_SQL_CONCURRENCY: '' });
+        const due = new Date(now.getTime() + 61_000);
+        if (boundary === 'run admission') await runAutomationScheduleWorkerPass({ now: due });
+        expect(await db.automationRun.count({ where: { automationId: payload.automationId } })).toBe(0);
+        expect(await db.hostedUsageBucket.findMany({ where: { ownerId: account.id, metric: 'hosted_ingress_events' } }))
+            .toEqual([]);
+    });
+
     it('admits a due hosted Data View with zero Machines and freezes its consented revision', async () => {
         const now = new Date();
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
