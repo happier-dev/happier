@@ -100,6 +100,29 @@ describe("Account plan state on a real database", () => {
         expect(unaffectedPlan.upcomingChange).toBeUndefined();
     });
 
+    it('reports inherited Cloud plan reductions without warning Team members about independent Team limits', async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const effectiveAt = new Date(Date.now() + 31 * DAY_MS).toISOString();
+        process.env.HAPPIER_PLANS__OVERRIDES = JSON.stringify({ v: 1, active: {}, scheduled: {
+            effectiveAt, values: { plans: { pro: { registeredPersistentMachinesMax: 10, pinnedSessions: 100 } } },
+        } });
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const pro = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'pro', planSource: 'manual' } });
+        const team = await db.team.create({ data: { name: 'Cloud Team', paidSeats: 1,
+            planEndsAt: new Date(Date.now() + 60 * DAY_MS) } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+
+        const teamPlan = AccountPlanResponseV1Schema.parse((await getPlan(owner.id)).json());
+        const personalPlan = AccountPlanResponseV1Schema.parse((await getPlan(pro.id)).json());
+        expect(teamPlan.plan?.via).toBe('team');
+        expect(teamPlan.upcomingChange).toMatchObject({ effectiveAt, changes: [
+            { path: 'plans.pro.limits.pinnedSessions', to: 100 },
+        ] });
+        expect(personalPlan.upcomingChange?.changes).toContainEqual({
+            path: 'plans.pro.limits.registeredPersistentMachinesMax', from: 50, to: 10,
+        });
+    });
+
     it("projects the next remaining Voice pack expiration in the quota meter", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const now = new Date();

@@ -100,7 +100,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             ...(managedServers !== undefined && { managedServers }),
             ...(serverMonitors !== undefined && { serverMonitors }) },
         ...(quota && { quota }),
-        ...(params.bits.plans && { upcomingChange: readScheduledPlanLowering(params.env, now, resolved.plan?.id ?? null) ?? undefined }),
+        ...(params.bits.plans && { upcomingChange: readScheduledPlanLowering(params.env, now, resolved.plan?.id ?? null, team !== null) ?? undefined }),
         supporter: {
             active: supporterActive,
             since: supporterActive ? record.grantedAt?.getTime() ?? null : null,

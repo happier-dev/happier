@@ -5,7 +5,7 @@ import { findPlanReductions } from '@happier-dev/protocol/plans/planLowerings';
 
 import { readPlansFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
-import { capPinLimit } from './accountLimits';
+import { capPinLimit, CLOUD_TEAM_MEMBER_LIMITS } from './accountLimits';
 import { applyPlansOverrideValues, isCloudPlansCatalog, parsePlansOverrideDocument, readPlansBaselineConfig,
     type PlansOverrideDocument, type PlansOverrideValues } from './plansConfig';
 
@@ -80,15 +80,19 @@ export function projectPlanEditor(state: PlanEditorState, revision: number): Hom
 }
 
 /** Only a scheduled reduction in the current plan needs a person-facing notice. */
-export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, planId: string | null) {
+export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, planId: string | null, viaTeam: boolean) {
     if (!planId || readPlansFeatureEnv(env).plansOverridesRaw === null) return null;
     const read = readPlanEditorState(env, now);
     if (!read.ok) return null;
     const { baseline, scheduled } = read.state;
     if (!scheduled) return null;
     const scheduledConfig = projectEffectivePlanConfig(baseline, scheduled.values);
-    const changes = findPlanReductions(read.state.effective, scheduledConfig).filter(({ path }) =>
-        path === 'graceDays' || path.startsWith(`plans.${planId}.limits.`));
+    const prefix = `plans.${planId}.limits.`;
+    const changes = findPlanReductions(read.state.effective, scheduledConfig).filter(({ path }) => {
+        if (path === 'graceDays') return true;
+        if (!path.startsWith(prefix)) return false;
+        return !(viaTeam && read.state.cloud && hasOwn(CLOUD_TEAM_MEMBER_LIMITS, path.slice(prefix.length)));
+    });
     return changes.length ? { effectiveAt: scheduled.effectiveAt, changes } : null;
 }
 
