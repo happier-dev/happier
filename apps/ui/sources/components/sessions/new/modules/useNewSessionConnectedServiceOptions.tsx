@@ -110,7 +110,12 @@ export function useNewSessionConnectedServiceOptions(
         }
         return labels;
     }, [source]));
-    const labelsByKey = useConnectedMetadataCatalog(input ? input.scope : null, selectLabels, { enabled: input !== null && selectedBindings === undefined });
+    const hasConnectedEntities = source.accounts.length > 0 || source.groups.length > 0;
+    const labelsByKey = useConnectedMetadataCatalog(
+        input ? input.scope : null,
+        selectLabels,
+        { enabled: input !== null && selectedBindings === undefined && hasConnectedEntities },
+    );
     const { present } = useConnectedAccountIdentityPrivacy();
     const profileOptionsByServiceId = React.useMemo(() => applyProjectedCredentialKindRestrictions({
         optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({

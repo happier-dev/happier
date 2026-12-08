@@ -35,10 +35,10 @@ export function useConnectedAccountCredentialResources(account: QualifiedConnect
     const { present } = useConnectedAccountIdentityPrivacy();
     const profiles = useProfile(profile => profile.connectedAccountsV4, ['connectedAccountsV4']);
     const scope = useActiveServerAccountScope();
-    const labelsByKey = useConnectedMetadataCatalog(scope, selectConnectedMetadataLabels);
     const profile = profiles.find(profile => sameQualifiedConnectedAccountRef(profile.ref, account)) ?? null;
     const refs = React.useMemo(() => (profile?.savedSecretResourceIds ?? []).map(resourceId =>
         formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId })), [profile?.savedSecretResourceIds]);
+    const labelsByKey = useConnectedMetadataCatalog(refs.length > 0 ? scope : null, selectConnectedMetadataLabels);
     const entries = useSavedSecretCatalogEntries({ scope: refs.length > 0 ? scope : null, refs });
     const usesByRef = React.useMemo(() => {
         const uses = new Map<string, ConnectedAccountCredentialResourceUse[]>();
