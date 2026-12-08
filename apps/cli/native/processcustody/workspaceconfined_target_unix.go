@@ -134,6 +134,23 @@ func runWorkspaceTargetMetaWithRoot(pinnedRoot *workspaceConfinedUnixHandle, req
 	}
 	final := path.final()
 	switch request.op {
+	case "hash":
+		if final.kind == workspaceConfinedKindSymlink {
+			return workspaceTargetError("ELOOP", "workspace file is a symbolic link")
+		}
+		if final.kind != workspaceConfinedKindFile {
+			return workspaceTargetError("workspace_file_unsupported", "workspace path is not a regular file")
+		}
+		sha, err := workspaceTargetSha256(final)
+		if err != nil {
+			return workspaceTargetError("io_failed", "workspace file could not be hashed")
+		}
+		if domainErr := path.revalidate(); domainErr != nil {
+			return workspaceTargetDomainResult(domainErr)
+		}
+		result := workspaceTargetStatus("hashed")
+		result.Sha256 = sha
+		return result
 	case "lstat":
 		result := workspaceTargetStatus("entry")
 		result.Entry = workspaceTargetEntryOf(final)

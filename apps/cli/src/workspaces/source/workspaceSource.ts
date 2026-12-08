@@ -113,6 +113,8 @@ export interface WorkspaceSource {
   readFile(path: string): Promise<Buffer>;
   /** `noFollow` refuses a final symbolic link (O_NOFOLLOW where the OS has it). */
   open(path: string, options?: Readonly<{ noFollow?: boolean }>): Promise<WorkspaceReadHandle>;
+  /** SHA-256 of a regular file, computed in place without following the final symlink. */
+  hashFile?(path: string): Promise<string>;
   writeFile(path: string, bytes: Uint8Array): Promise<void>;
   mkdir(path: string, options?: Readonly<{ recursive?: boolean; mode?: number }>): Promise<void>;
   /** Empty directory only: concurrent contents are preserved. */

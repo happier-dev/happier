@@ -560,7 +560,7 @@ export class ConfinedWorkerClient {
   }
 
   async meta(
-    op: 'lstat' | 'stat' | 'list' | 'readlink' | 'realpath' | 'access-executable' | 'capture-leaf',
+    op: 'lstat' | 'stat' | 'list' | 'readlink' | 'realpath' | 'access-executable' | 'capture-leaf' | 'hash',
     relativePath: string,
     options?: ConfinedWorkerRequestOptions,
   ): Promise<ConfinedTargetResult> {

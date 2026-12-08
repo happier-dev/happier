@@ -559,6 +559,13 @@ export function createHolderWorkspaceSource(input: Readonly<{
     captureLeaf,
     statBatch,
     captureBatch,
+    hashFile: async target => {
+      const result = await worker().meta('hash', relative(target));
+      if (result.status === 'missing') throw errno('ENOENT', `No such file or directory: ${target}`);
+      if (result.status === 'error') throwMetaResultError(result);
+      if (result.status !== 'hashed' || !result.sha256) throw errno('io_failed', 'Target helper returned no SHA-256 digest');
+      return result.sha256;
+    },
     open: async (target) => {
       const bytes = await readFile(target);
       const stats = await source.lstat(target);

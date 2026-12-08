@@ -648,7 +648,7 @@ func (s *workspaceConfinedServer) executeRequest(ctx context.Context, header ser
 	}
 
 	switch header.Op {
-	case "stat", "lstat", "readdir", "list", "readlink", "realpath", "access-executable", "capture-leaf":
+	case "stat", "lstat", "readdir", "list", "readlink", "realpath", "access-executable", "capture-leaf", "hash":
 		defer s.clearInflight(header.ID)
 		metaOp := header.Op
 		if metaOp == "readdir" {
