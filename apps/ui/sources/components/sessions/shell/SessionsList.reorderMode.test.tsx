@@ -79,7 +79,7 @@ let homeA: string;
 let storage: typeof import('@/sync/domains/state/storageStore').storage;
 let previousStorageState: ReturnType<typeof import('@/sync/domains/state/storageStore').storage.getState>;
 let restoredCredentials: import('@/auth/storage/tokenStorage').AuthCredentials;
-const folderAssignmentPath = '/v2/session-organization/folder-assignments/sess_a';
+const folderAssignmentPath = '/v2/session-organization/batch';
 
 const searchRuntime = { open: openUniversalSearchSpy, buildCommands: () => [] };
 
@@ -282,7 +282,7 @@ describe('SessionsList (inline reorder)', () => {
         if (!credentials) throw new Error('expected restored Home credentials');
         restoredCredentials = credentials;
         await home.selectHomes(['srv_server_a']);
-        home.answer(homeA, folderAssignmentPath, { body: { sessionId: 'sess_a', folderId: 'folder-a' } });
+        home.answer(homeA, folderAssignmentPath, { body: { results: [{ sessionId: 'sess_a', ok: true, result: { sessionId: 'sess_a', folderId: 'folder-a' } }] } });
         const machine = createMachineFixture({ id: 'machine_a' });
         if (!machine.metadata) throw new Error('Expected canonical Machine fixture metadata');
         storage.setState({

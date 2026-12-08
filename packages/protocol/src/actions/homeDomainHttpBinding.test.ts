@@ -4,6 +4,7 @@ import { z } from 'zod/mini';
 import { bindHomeDomainHttpRequestV1, readHomeDomainConfirmedRollbackV1 } from './homeDomainHttpBinding.js';
 import { bindHomeDomainActionHttpRequestV1 } from './homeDomainActionFamily.js';
 import { DeleteSessionOrganizationTagRequestSchema } from '../sessions/organization/mutations.js';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema } from '../sessions/organization/batch.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { getActionSpec } from './actionSpecs.js';
 import { USAGE_PRICE_ACTION_IDS } from '../usage/usageActionIdsV1.js';
@@ -67,6 +68,18 @@ describe('Home-domain HTTP binding', () => {
     expect(DeleteSessionOrganizationTagRequestSchema.parse(tag.body)).toEqual({
       tagId: 'tag/a', assignmentBehavior: 'removeAssignments',
     });
+  });
+
+  it('binds a Session-list Action input to the one organization batch body', () => {
+    const inputSchema = z.strictObject({ sessionIds: z.array(z.string()), pinned: z.boolean(), serverId: z.optional(z.string()) });
+    const bound = bindHomeDomainHttpRequestV1({
+      transport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'pin' },
+      inputSchema,
+      input: { sessionIds: ['s-1', 's-2'], pinned: true, serverId: 'home-a' },
+    });
+    expect(bound).toEqual({ method: 'POST', path: '/v2/session-organization/batch',
+      body: { sessionIds: ['s-1', 's-2'], op: { kind: 'pin', request: { pinned: true } } } });
+    expect(SessionOrganizationBatchRequestV1Schema.parse(bound.body)).toEqual(bound.body);
   });
 
   const schema = z.strictObject({

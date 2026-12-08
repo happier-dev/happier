@@ -1,4 +1,4 @@
-import { SESSION_PIN_LIMIT_EXCEEDED_ACTION_CODE } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import { t } from '@/text';
@@ -20,7 +20,7 @@ export async function keepLeavingSession(
     const outcome = await sessionOrganizationActions.setPin(input.sessionId, true, { serverId: input.serverId });
     if (outcome.ok) return { ok: true };
     const message = outcome.error || t('errors.unknownError');
-    return outcome.errorCode === SESSION_PIN_LIMIT_EXCEEDED_ACTION_CODE && input.plansAction
+    return outcome.errorCode === SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 && input.plansAction
       ? { ok: false, message, action: input.plansAction }
       : { ok: false, message };
   } catch (error) {

@@ -145,6 +145,7 @@ import {
     archiveSessionSection,
     requireSessionOrganizationMutationScope,
     writeSessionOrganizationFolderAssignment,
+    writeSessionOrganizationFolderAssignments,
     writeSessionOrganizationTagLabels,
     writeSessionOrganizationAppearance,
     writeSessionOrganizationWorkspaceDisplay,
@@ -187,7 +188,12 @@ import {
     type SessionAttentionStandingPolicy,
 } from '@/sync/domains/session/organization/attentionStanding';
 import { useSessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
-import { sessionSetAttentionStandingWithServerScope } from '@/sync/ops/sessionOrganization';
+import { executeSessionAttentionSetAction } from '@/sync/ops/sessionOrganization';
+import {
+    requireSingleSessionOrganizationResult,
+    sessionOrganizationActionOutcomes,
+    sessionOrganizationEntryOutcomes,
+} from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
 import { hasActiveSessionListHeaderFilters } from './sessionListFilters';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -236,6 +242,8 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import type {
     SessionBulkActionExecutionContext,
     SessionBulkActionTarget,
+    SessionBulkServerGroup,
+    SessionBulkTagChange,
 } from '@/components/sessions/actions/sessionBulkActionExecution';
 import {
     buildSessionListSelectionScopeKeyForView,
@@ -782,23 +790,24 @@ export function useSessionListViewStateFromPaneState(
             );
         });
     }, []);
-    const setSessionPinForTarget = React.useCallback(async (
-        target: SessionBulkActionTarget,
-        pinned: boolean,
-    ) => {
-        const result = await sessionOrganizationActions.setPin(target.sessionId, pinned, { serverId: target.serverId ?? null });
-        if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
+    const setSessionPinsForGroup = React.useCallback(async (group: SessionBulkServerGroup, pinned: boolean) => {
+        const serverId = group.serverId;
+        if (!serverId) throw new HappyError(t('errors.unknownError'), false, { code: 'session_not_selected' });
+        return sessionOrganizationActionOutcomes(await sessionOrganizationActions.setPins(
+            group.targets.map((target) => target.sessionId), pinned, { serverId }));
     }, []);
-    const setSessionTagAssignmentsForTarget = React.useCallback(async (
-        target: SessionBulkActionTarget,
-        tags: readonly string[],
+    const setSessionTagAssignmentsForGroup = React.useCallback(async (
+        group: SessionBulkServerGroup,
+        change: SessionBulkTagChange,
     ) => {
-        const scope = await getAvailableOrganizationMutationScope(target.serverId ?? null);
-        await writeSessionOrganizationTagLabels({
+        const scope = await getAvailableOrganizationMutationScope(group.serverId);
+        const response = await writeSessionOrganizationTagLabels({
             scope,
-            sessionId: target.sessionId,
-            tags,
+            sessionIds: group.targets.map((target) => target.sessionId),
+            tags: change.tags,
+            mode: change.mode,
         });
+        return sessionOrganizationEntryOutcomes(response.results);
     }, [getAvailableOrganizationMutationScope]);
     const setWorkspaceColor = React.useCallback((workspaceKey: string, color: SessionAppearanceColor | null,
         opts?: Readonly<{ serverId?: string | null }>) => {
@@ -1266,11 +1275,11 @@ export function useSessionListViewStateFromPaneState(
             const target = resolveOrganizationTargetForSessionKey(sessionKey);
             if (!target) throw new HappyError(t('errors.unknownError'), false, { code: 'session_organization_target_unavailable' });
             const scope = await getAvailableOrganizationMutationScope(target.serverId);
-            await writeSessionOrganizationTagLabels({
+            requireSingleSessionOrganizationResult(await writeSessionOrganizationTagLabels({
                 scope,
-                sessionId: target.sessionId,
+                sessionIds: [target.sessionId],
                 tags,
-            });
+            }));
         });
     }, [getAvailableOrganizationMutationScope, resolveOrganizationTargetForSessionKey, runOrganizationMutation]);
 
@@ -1967,21 +1976,16 @@ export function useSessionListViewStateFromPaneState(
         [availableSessionFoldersV1],
     );
     const sessionListBulkActionContext = React.useMemo<SessionBulkActionExecutionContext>(() => ({
-        setSessionPin: async ({ target, pinned }) => {
-            await setSessionPinForTarget(target, pinned);
-        },
-        setSessionTagAssignments: async ({ target, tags }) => {
-            await setSessionTagAssignmentsForTarget(target, tags);
-        },
-        setSessionAttentionStanding: async ({ target, standing }) => {
-            const result = await sessionSetAttentionStandingWithServerScope(
-                target.sessionId,
-                standing,
-                { serverId: target.serverId ?? null },
-            );
-            if (!result.success) {
-                throw new Error(result.message || 'Failed to update session attention standing');
-            }
+        setSessionPins: async ({ pinned, ...group }) => await setSessionPinsForGroup(group, pinned),
+        setSessionTagAssignments: async ({ change, ...group }) => await setSessionTagAssignmentsForGroup(group, change),
+        setSessionAttentionStandings: async ({ serverId, targets, standing }) => {
+            const response = await executeSessionAttentionSetAction({
+                sessionIds: targets.map((target) => target.sessionId),
+                serverId,
+                request: { standing },
+            });
+            if ('ok' in response) throw new HappyError(response.error, false, { code: response.errorCode });
+            return sessionOrganizationEntryOutcomes(response.results);
         },
         hideInactiveSessions: hideInactiveSessions === true,
         foldersFeatureDecision: { state: folderActionsEnabled ? 'enabled' : 'disabled' },
@@ -2010,8 +2014,8 @@ export function useSessionListViewStateFromPaneState(
     }), [
         folderActionsEnabled,
         hideInactiveSessions,
-        setSessionPinForTarget,
-        setSessionTagAssignmentsForTarget,
+        setSessionPinsForGroup,
+        setSessionTagAssignmentsForGroup,
     ]);
     const {
         scopeHintByLegacyWorkspaceKey,
@@ -2069,10 +2073,11 @@ export function useSessionListViewStateFromPaneState(
             folderId,
             destinationServerId,
             executionContext: {
-                setSessionFolderAssignment: async ({ target, folderId }: Parameters<NonNullable<SessionBulkActionExecutionContext['setSessionFolderAssignment']>>[0]) => {
+                setSessionFolderAssignment: async ({ serverId, targets, folderId }: Parameters<NonNullable<SessionBulkActionExecutionContext['setSessionFolderAssignment']>>[0]) => {
                     scope.assertCurrent?.();
-                    if (target.serverId !== destinationServerId) throw new HappyError('session_organization_scope_mismatch', false);
-                    await writeSessionOrganizationFolderAssignment({ scope, sessionId: target.sessionId, folderId });
+                    if (serverId !== destinationServerId) throw new HappyError('session_organization_scope_mismatch', false);
+                    return sessionOrganizationEntryOutcomes(await writeSessionOrganizationFolderAssignments({
+                        scope, sessionIds: targets.map((target) => target.sessionId), folderId }));
                 },
             },
         };

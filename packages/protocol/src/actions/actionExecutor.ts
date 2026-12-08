@@ -226,6 +226,7 @@ import { ProjectContextUpdateInputV1Schema } from '../projects/projectContextV1.
 import { SessionPendingWithdrawInputV1Schema } from '../sessions/control/pendingWithdrawV1.js';
 import { SessionPendingMarkHandledInputV1Schema, SessionPendingDeliveryRecoveryInputV1Schema } from '../sessions/control/pendingDeliveryRecoveryV1.js';
 import { SetSessionPinRequestSchema, SetSessionPinResponseSchema } from '../sessions/organization/mutations.js';
+import { readSessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { isMemoryWriteActionV1, MEMORY_DOCUMENT_ACTION_IDS_V1, MemoryDocReadInputV1Schema, MemoryListInputV1Schema } from '../prompts/library/memoryActionsV1.js';
 import { readMemoryDocInLibrary, listMemoryDocsInLibrary, projectLegacySkillRegistryInstallActionResultV1 } from '../prompts/library/promptLibraryActionOperations.js';
 import { isArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
@@ -7619,22 +7620,25 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (input.serverId && ctx.serverId && !isSameHome(input.serverId, ctx.serverId, ctx)) {
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
-          const serverId = input.serverId ?? resolveServerIdForSession(deps, ctx, input.sessionId);
+          // One batch names Sessions of one Home: the first Session selects it when no Home is named.
+          const serverId = input.serverId ?? resolveServerIdForSession(deps, ctx, input.sessionIds[0]);
           const request = SetSessionPinRequestSchema.parse({ pinned: input.pinned,
             ...(input.surface ? { surface: input.surface } : {}),
             ...(input.sortKey !== undefined ? { sortKey: input.sortKey } : {}),
           });
-          const result = await deps.sessionOrganizationPinSet({ context: ctx, sessionId: input.sessionId, request, serverId,
+          const result = await deps.sessionOrganizationPinSet({ context: ctx, sessionIds: input.sessionIds, request, serverId,
             ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const failure = readActionFailureEnvelope(result);
           if (failure) return failure;
-          const output = SetSessionPinResponseSchema.safeParse(result);
-          if (!output.success || (output.data.pin === null ? request.pinned
-            : output.data.pin.sessionId !== input.sessionId
-              || output.data.pin[(request.surface ?? 'list') === 'rail' ? 'railPinned' : 'listPinned'] !== request.pinned)) {
-            return invalidActionOutputFailure(output.success ? undefined : output.error);
-          }
-          return completeActionResult(output.data);
+          const output = readSessionOrganizationBatchResponseV1(input.sessionIds, result);
+          const membership = (request.surface ?? 'list') === 'rail' ? 'railPinned' : 'listPinned';
+          if (!output || output.results.some(entry => {
+            if (!entry.ok) return false;
+            const acknowledged = SetSessionPinResponseSchema.safeParse(entry.result);
+            return !acknowledged.success || (acknowledged.data.pin === null ? request.pinned
+              : acknowledged.data.pin.sessionId !== entry.sessionId || acknowledged.data.pin[membership] !== request.pinned);
+          })) return invalidActionOutputFailure();
+          return completeActionResult(output);
         }
 
         if (actionId === 'composer.transaction.apply' || actionId === 'composer.attachments.pick' || actionId === 'repository.upload.pick') {

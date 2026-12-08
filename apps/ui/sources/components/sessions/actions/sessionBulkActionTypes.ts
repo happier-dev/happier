@@ -85,33 +85,29 @@ export type SessionBulkReadStateOperation = (
     readState: SessionBulkReadState,
 ) => Promise<SessionBulkMutationResult>;
 
-export type SessionBulkFolderAssignmentOperation = (
-    params: Readonly<{
-        target: SessionBulkActionTarget;
-        folderId: string | null;
-    }>,
-) => Promise<void>;
+/**
+ * One Session's settled outcome inside a per-Home batch call. A refused Session carries the server's
+ * per-entity code; the other Sessions of the same call keep their own outcomes.
+ */
+export type SessionBulkGroupOutcome =
+    | Readonly<{ sessionId: string; ok: true }>
+    | Readonly<{ sessionId: string; ok: false; code?: string; reason?: string }>;
 
-export type SessionBulkPinOperation = (
-    params: Readonly<{
-        target: SessionBulkActionTarget;
-        pinned: boolean;
-    }>,
-) => Promise<void>;
+/** One call for every eligible target of one Home: `targets` hold unique Session ids. */
+type SessionBulkGroupOperation<Payload> = (
+    params: Readonly<{ serverId: string | null; targets: readonly SessionBulkActionTarget[] } & Payload>,
+) => Promise<readonly SessionBulkGroupOutcome[]>;
 
-export type SessionBulkAttentionStandingOperation = (
-    params: Readonly<{
-        target: SessionBulkActionTarget;
-        standing: boolean;
-    }>,
-) => Promise<void>;
+export type SessionBulkFolderAssignmentOperation = SessionBulkGroupOperation<{ folderId: string | null }>;
 
-export type SessionBulkTagAssignmentOperation = (
-    params: Readonly<{
-        target: SessionBulkActionTarget;
-        tags: readonly string[];
-    }>,
-) => Promise<void>;
+export type SessionBulkPinOperation = SessionBulkGroupOperation<{ pinned: boolean }>;
+
+export type SessionBulkAttentionStandingOperation = SessionBulkGroupOperation<{ standing: boolean }>;
+
+/** `add` and `remove` are deltas the server applies, so tags edited elsewhere survive them. */
+export type SessionBulkTagChange = Readonly<{ mode: 'set' | 'add' | 'remove'; tags: readonly string[] }>;
+
+export type SessionBulkTagAssignmentOperation = SessionBulkGroupOperation<{ change: SessionBulkTagChange }>;
 
 export type SessionBulkStopAndArchiveOperation = (
     params: Readonly<{
@@ -150,8 +146,8 @@ export type SessionBulkActionExecutionContext = Readonly<{
     cancelSignal?: SessionBulkActionCancelSignal;
     onProgress?: SessionBulkActionProgressListener;
 
-    setSessionPin?: SessionBulkPinOperation;
-    setSessionAttentionStanding?: SessionBulkAttentionStandingOperation;
+    setSessionPins?: SessionBulkPinOperation;
+    setSessionAttentionStandings?: SessionBulkAttentionStandingOperation;
     setSessionTagAssignments?: SessionBulkTagAssignmentOperation;
 
     hideInactiveSessions?: boolean;
@@ -162,6 +158,7 @@ export type SessionBulkActionExecutionContext = Readonly<{
     stopSessionAndMaybeArchive?: SessionBulkStopAndArchiveOperation;
 
     foldersFeatureDecision?: Pick<FeatureDecision, 'state'> | null;
+    /** Keeps its singular key (the selection bar picks it); it is one batch call per Home. */
     setSessionFolderAssignment?: SessionBulkFolderAssignmentOperation;
 
     stopErrorMessage?: string;
@@ -185,7 +182,6 @@ export type SessionBulkActionExecutionResult = Readonly<{
     failed: readonly SessionBulkActionTargetResult[];
     skipped: readonly SessionBulkActionTargetResult[];
     cancelled: readonly SessionBulkActionTargetResult[];
-    remainingSelectedKeys: readonly string[];
     progress: SessionBulkActionProgressSnapshot;
 }>;
 

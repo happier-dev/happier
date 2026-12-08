@@ -8,8 +8,8 @@ import { sessionOrganizationTupleKeyBelongsToServer } from '@/sync/domains/sessi
 import { createDeferred } from '@/dev/testkit';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { fetchAndApplySessionFolderAssignments } from '@/sync/ops/sessionOrganization/fetchSessionFolderAssignments';
-import { setSessionPin } from '@/sync/ops/sessionOrganization/setSessionPin';
-import { setSessionFolderAssignment } from '@/sync/ops/sessionOrganization/setSessionFolderAssignment';
+import { setSessionPins } from '@/sync/ops/sessionOrganization/setSessionPin';
+import { setSessionFolderAssignments } from '@/sync/ops/sessionOrganization/setSessionFolderAssignment';
 import { setSessionTagAssignments } from '@/sync/ops/sessionOrganization/setSessionTagAssignments';
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
 import { upsertSessionTag } from '@/sync/ops/sessionOrganization/upsertSessionTag';
@@ -84,14 +84,15 @@ describe('Session Organization across an Account change on one Home', () => {
         expect(organizationContent()).not.toContain('a-late-folder');
     });
 
+    const batchBody = (result: unknown) => ({ results: [{ sessionId: 'a-late-session', ok: true, result }] });
     const folderBody = { folderId: 'a-late-folder', folderKey: 'a-late-folder-key', parentFolderId: null, parentFolderKey: null, sortKey: null,
         archivedAt: null, createdAt: 1, updatedAt: 1, display: { t: 'plain', v: { name: 'a-late-folder' } } };
     const tagBody = { tagId: 'a-late-tag', tagKey: 'a-late-tag-key', sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
         display: { t: 'plain', v: { name: 'a-late-tag' } } };
     it.each([
-        ['pin', { pin: { sessionId: 'a-late-session', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } }, (scope: any) => setSessionPin({ ...scope, sessionId: 'a-late-session', pinned: true })],
-        ['tag assignment', { sessionId: 'a-late-session', tagIds: ['a-late-tag'] }, (scope: any) => setSessionTagAssignments({ ...scope, sessionId: 'a-late-session', request: { tagIds: ['a-late-tag'] } })],
-        ['folder assignment', { sessionId: 'a-late-session', folderId: 'a-late-folder' }, (scope: any) => setSessionFolderAssignment({ ...scope, sessionId: 'a-late-session', folderId: 'a-late-folder' })],
+        ['pin', batchBody({ pin: { sessionId: 'a-late-session', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } }), (scope: any) => setSessionPins({ ...scope, sessionIds: ['a-late-session'], pinned: true })],
+        ['tag assignment', batchBody({ sessionId: 'a-late-session', tagIds: ['a-late-tag'] }), (scope: any) => setSessionTagAssignments({ ...scope, sessionIds: ['a-late-session'], tagIds: ['a-late-tag'] })],
+        ['folder assignment', batchBody({ sessionId: 'a-late-session', folderId: 'a-late-folder' }), (scope: any) => setSessionFolderAssignments({ ...scope, sessionIds: ['a-late-session'], folderId: 'a-late-folder' })],
         ['folder', { folder: folderBody }, (scope: any) => upsertSessionFolder({ ...scope, request: { folderId: 'a-late-folder', folderKey: 'a-late-folder-key', display: { t: 'plain', v: { name: 'a-late-folder' } } } })],
         ['tag', { tag: tagBody }, (scope: any) => upsertSessionTag({ ...scope, request: { tagId: 'a-late-tag', tagKey: 'a-late-tag-key', display: { t: 'plain', v: { name: 'a-late-tag' } } } })],
     ] as const)('keeps a %s reply for the previous Account out of the store once the next Account was admitted', async (name, body, run) => {

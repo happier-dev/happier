@@ -45,7 +45,6 @@ describe('Session target declaration discovery', () => {
       } }],
       ['session.roles.remove', 'one', { roleId: 'scout' }],
       ['session.notes.set', 'one', { notes: 'Verify before reporting.' }],
-      ['session.tags.set', 'one', { tagIds: [] }],
       ['session.memory.set', 'one', { serverId: 'home', expectedMetadataRevision: 3, enabled: false }],
       ['session.context.update', 'one', { serverId: 'home', expectedMetadataRevision: 3, intent: { kind: 'set_plan', entryId: null } }],
       ['session.roles.apply_to_reports', 'one', {}],

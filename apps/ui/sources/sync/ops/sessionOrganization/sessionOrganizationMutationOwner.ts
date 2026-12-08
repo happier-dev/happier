@@ -1,5 +1,7 @@
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { SetSessionPinRequest, SetSessionPinResponse } from '@happier-dev/protocol/sessions/organization/mutations';
+import type { SetSessionPinRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import type { SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { SessionSectionSetResultV1Schema, type SessionSectionSetSessionResultV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -25,12 +27,12 @@ import { deleteSessionFolder } from './deleteSessionFolder';
 import { deleteSessionLabel } from './deleteSessionLabel';
 import { reorderSessionOrganization } from './reorderSessionOrganization';
 import { sessionOrganizationActions } from './sessionOrganizationActions';
-import { setSessionPin } from './setSessionPin';
+import { setSessionPins } from './setSessionPin';
 import { setSessionAppearance } from './setSessionAppearance';
 import { areSessionAppearanceColorsEqual, parseSessionAppearanceColor, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationDisplayRecord } from '@/sync/domains/session/organization/displayRecord';
-import { setSessionTagLabels } from './setSessionTagLabels';
+import { setSessionTagLabels, type SessionTagLabelMode } from './setSessionTagLabels';
 import { upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionLabel } from './upsertSessionLabel';
 import type { SessionTagActionExecute } from './upsertSessionTag';
@@ -163,40 +165,43 @@ function normalizeStringArray(values: readonly string[] | null | undefined): str
     return normalized;
 }
 
-export async function writeSessionOrganizationPin(params: Readonly<{
+export async function writeSessionOrganizationPins(params: Readonly<{
     scope: SessionOrganizationMutationScope;
-    sessionId: string;
+    sessionIds: readonly string[];
     pinned: boolean;
     surface?: SetSessionPinRequest['surface'];
     sortKey?: string | null;
-}>): Promise<SetSessionPinResponse> {
+}>): Promise<SessionOrganizationBatchResponseV1> {
     params.scope.assertCurrent?.();
     if (params.surface === 'rail' && params.pinned) {
-        const row = readSessionListRowForServerId(getStorage().getState().sessionListRowsByServerId,
-            params.scope.serverId, params.sessionId);
-        if (readSessionBotV1(row?.metadata?.bot)?.kind !== 'bot') {
+        const rows = getStorage().getState().sessionListRowsByServerId;
+        if (params.sessionIds.some(sessionId => readSessionBotV1(readSessionListRowForServerId(rows,
+            params.scope.serverId, sessionId)?.metadata?.bot)?.kind !== 'bot')) {
             throw new HappyError('session_not_bot', false, { code: 'session_not_bot' });
         }
     }
-    return await setSessionPin({
+    return await setSessionPins({
         ...params.scope,
-        sessionId: params.sessionId,
+        sessionIds: params.sessionIds,
         pinned: params.pinned,
         surface: params.surface,
         sortKey: params.sortKey,
     });
 }
 
+/** One tag-label batch for Sessions of the scope's Home; each Session reports its own result. */
 export async function writeSessionOrganizationTagLabels(params: Readonly<{
     scope: SessionOrganizationMutationScope;
-    sessionId: string;
+    sessionIds: readonly string[];
     tags: readonly string[];
+    mode?: SessionTagLabelMode;
     executeAction?: SessionTagActionExecute;
-}>): Promise<void> {
-    await setSessionTagLabels({
+}>): Promise<SessionOrganizationBatchResponseV1> {
+    return await setSessionTagLabels({
         ...params.scope,
-        sessionId: params.sessionId,
+        sessionIds: params.sessionIds,
         tags: normalizeStringArray(params.tags),
+        mode: params.mode,
         executeAction: params.executeAction,
     });
 }
@@ -213,6 +218,24 @@ export async function writeSessionOrganizationFolderAssignment(params: Readonly<
     });
     params.scope.assertCurrent?.();
     requireActionSuccess(result);
+}
+
+/** One section batch for Sessions of the scope's Home; each Session reports its own result. */
+export async function writeSessionOrganizationFolderAssignments(params: Readonly<{
+    scope: SessionOrganizationMutationScope;
+    sessionIds: readonly string[];
+    folderId: string | null;
+}>): Promise<readonly SessionSectionSetSessionResultV1[]> {
+    params.scope.assertCurrent?.();
+    const result = await sessionOrganizationActions.setSections(params.sessionIds, params.folderId, {
+        serverId: params.scope.serverId,
+        expectedAccountId: parseToken(params.scope.credentials.token),
+    });
+    params.scope.assertCurrent?.();
+    requireActionSuccess(result);
+    const parsed = SessionSectionSetResultV1Schema.parse(result.result);
+    if (!('results' in parsed)) throw new HappyError('invalid_action_output', false, { code: 'invalid_action_output' });
+    return parsed.results;
 }
 
 /** Creates, edits or removes a section definition on the scope's captured Home and Account. */

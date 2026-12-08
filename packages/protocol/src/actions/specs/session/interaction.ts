@@ -13,7 +13,8 @@ import { SessionPermissionRemoteGrantRevokeInputV1Schema, SessionPermissionRemot
 import { VoiceTrackedTargetsActionResultV1Schema } from '../../../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
-import { SESSION_ATTENTION_STANDING_HTTP_PATH_V1, SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
+import { SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '../../../sessions/organization/batch.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
@@ -279,7 +280,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.attention.set', approval: {result: 'none'},
     title: 'Settle or snooze a session',
-    description: 'Write the caller\u2019s own Inbox attention standing for a session: settle it (standing false), keep it standing, or snooze it until a time (remindAt). Settle pairs with session.read_state.set. Agent calls use the normal Action approval policy.',
+    description: 'Write the caller\u2019s own Inbox attention standing for one or more sessions: settle them (standing false), keep them standing, or snooze them until a time (remindAt). Each session reports its own result. Settle pairs with session.read_state.set. Agent calls use the normal Action approval policy.',
     safety: 'safe',
     sideEffectClass: 'write',
     requiredAuthority: 'account_automation',
@@ -288,19 +289,19 @@ function createSessionInteractionActionSpecs() {
     surfaces: { ui: true, cli: true, voice: true, agent: true, mcp: true, rpc: false },
     bindings: { mcpToolName: 'session_attention_set', voiceClientToolName: 'session_attention_set' },
     examples: {
-      voice: { argsExample: '{"sessionId":"{{sessionId}}","standing":false}' },
+      voice: { argsExample: '{"sessionIds":["{{sessionId}}"],"standing":false}' },
     },
     inputHints: {
       title: 'Settle or snooze a session',
       fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+        { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
         { path: 'standing', title: 'Keep in Needs you', widget: 'boolean' },
         { path: 'remindAt', title: 'Snooze until (epoch ms)', widget: 'integer' },
       ],
     },
     inputSchema: SessionAttentionSetInputV1Schema,
     outputSchema: SessionAttentionSetResultV1Schema,
-    serverTransport: { method: 'PUT', path: SESSION_ATTENTION_STANDING_HTTP_PATH_V1 },
+    serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'attentionStanding' },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.permission.remote.pending.list', executionPlacement: 'session', approval: {result: 'none'},

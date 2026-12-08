@@ -71,9 +71,17 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let previousStorageState: ReturnType<ReturnType<typeof getStorage>['getState']>;
 let useSessionListRowInteractions: typeof import('./useSessionListRowInteractions').useSessionListRowInteractions;
 let invokeSessionListOrganizationAction: typeof import('./drag/sessionListOrganizationAction').invokeSessionListOrganizationAction;
-const folderAssignmentPath = '/v2/session-organization/folder-assignments/s1';
+const folderAssignmentPath = '/v2/session-organization/batch';
+function folderAssignmentBatchRequests(sessionId: string) {
+    return home.requests.filter(request => request.path === folderAssignmentPath
+        && (request.input as { op?: { kind?: string } } | undefined)?.op?.kind === 'folder'
+        && ((request.input as { sessionIds?: string[] } | undefined)?.sessionIds ?? []).includes(sessionId));
+}
 function folderAssignmentRequests() {
-    return home.requests.filter(request => request.path === folderAssignmentPath);
+    return folderAssignmentBatchRequests('s1');
+}
+function folderAssignmentAnswer(sessionId: string, folderId: string | null) {
+    return { results: [{ sessionId, ok: true, result: { sessionId, folderId } }] };
 }
 
 describe('useSessionListRowInteractions', () => {
@@ -83,7 +91,7 @@ describe('useSessionListRowInteractions', () => {
         await home.reset();
         const homeId = await home.addHome({ name: 'Drag Home', serverUrl: MUTATION_SCOPE.serverUrl,
             serverIdentityId: ACTIVE_SCOPE.serverId, accountId: ACTIVE_SCOPE.accountId, active: false });
-        home.answer(homeId, folderAssignmentPath, { body: { sessionId: 's1', folderId: 'folder-a' } });
+        home.answer(homeId, folderAssignmentPath, { body: folderAssignmentAnswer('s1', 'folder-a') });
         for (const path of ['/v2/sessions', '/v2/sessions/active', '/v2/session-organization']) {
             const response = createEmptyAccountBootstrapHttpResponse(path);
             if (!response) throw new Error('Session bootstrap fixture unavailable');
@@ -214,7 +222,7 @@ describe('useSessionListRowInteractions', () => {
         let answer = () => {};
         const response = new Promise<void>(resolve => { answer = resolve; });
         home.answer(serverId, folderAssignmentPath, { respondAfter: response, status,
-            body: status === 200 ? { sessionId: 's1', folderId: destination } : { error: 'rejected' } });
+            body: status === 200 ? folderAssignmentAnswer('s1', destination) : { error: 'rejected' } });
         const commits: { members: number; filed: boolean; present: boolean }[] = [];
         const hook = await renderHook(() => {
             const projections = useSessionOrganizationProjections([serverId]);
@@ -287,8 +295,7 @@ describe('useSessionListRowInteractions', () => {
             if (!response) throw new Error('Session bootstrap fixture unavailable');
             home.answer(homeB, path, { body: await response.json() });
         }
-        const path = '/v2/session-organization/folder-assignments/other';
-        home.answer(homeB, path, { body: { sessionId: 'other', folderId: 'section-b' } });
+        home.answer(homeB, folderAssignmentPath, { body: folderAssignmentAnswer('other', 'section-b') });
         const hook = await renderInteractions({ listItems: [...listItems,
             { type: 'header', headerKind: 'project', title: 'Other Project', groupKey: 'project-b', workspaceKey: 'project-b', serverId },
             { type: 'session', sessionId: 'other', serverId, groupKey: 'project-b', groupKind: 'project', folderId: null },
@@ -303,7 +310,7 @@ describe('useSessionListRowInteractions', () => {
                 if (!source) return;
                 expect(hook.getCurrent().entityDragDrop.runtime.getDestinations(source.sourceId)).toEqual(expect.arrayContaining([
                     expect.objectContaining({ admission: expect.objectContaining({ status: 'allowed', effect: expect.objectContaining({
-                        actionId: 'session.section.set', input: { sessionId: 'other', sectionId: 'section-b' },
+                        actionId: 'session.section.set', input: { sessionIds: ['other'], sectionId: 'section-b' },
                     }) }) }),
                 ]));
                 source.dispose();
@@ -312,12 +319,12 @@ describe('useSessionListRowInteractions', () => {
             await act(async () => {
                 expect(await hook.getCurrent().moveToFolder(serverId, 'other', 'section-a')).toBe(false);
             });
-            expect(home.requests.filter(request => request.path === path)).toEqual([]);
+            expect(folderAssignmentBatchRequests('other')).toEqual([]);
             await act(async () => {
                 expect(await hook.getCurrent().moveToFolder(serverId, 'other', 'section-b')).toBe(true);
             });
-            expect(home.requests.filter(request => request.path === path)).toEqual([expect.objectContaining({
-                serverUrl, token: createAccountTokenForTests(accountId), input: { folderId: 'section-b' },
+            expect(folderAssignmentBatchRequests('other')).toEqual([expect.objectContaining({
+                serverUrl, token: createAccountTokenForTests(accountId), input: { sessionIds: ['other'], op: { kind: 'folder', request: { folderId: 'section-b' } } },
             })]);
             expect(getStorage().getState().profileScope).toEqual(ACTIVE_SCOPE);
         } finally {
@@ -340,7 +347,7 @@ describe('useSessionListRowInteractions', () => {
             const captured = hook.getCurrent().bindings.get(serverId)!;
             let result: Promise<ActionExecuteResult> | undefined;
             act(() => { result = hook.getCurrent().actions.executeCaptured(captured, 'session.section.set',
-                { sessionId: 'other', sectionId: 'section-b' }); });
+                { sessionIds: ['other'], sectionId: 'section-b' }); });
             await waitForHomeGovernance(() => expect(hook.getCurrent().actions.approval.approvalId).not.toBeNull());
             const artifactId = hook.getCurrent().actions.approval.approvalId;
             await act(async () => { await home.switchAccount(ACTIVE_SCOPE.serverId, 'replacement-a'); });
@@ -349,7 +356,7 @@ describe('useSessionListRowInteractions', () => {
             await act(async () => { await home.switchAccount(serverId, 'replacement-b'); });
             expect(await result!).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
             await waitForHomeGovernance(() => expect(hook.getCurrent().actions.approval.approvalId).toBeNull());
-            expect(home.requests.filter(request => request.path === '/v2/session-organization/folder-assignments/other')).toEqual([]);
+            expect(folderAssignmentBatchRequests('other')).toEqual([]);
         } finally { await hook.unmount(); }
     });
 
@@ -817,7 +824,7 @@ describe('useSessionListRowInteractions', () => {
             let resolved: UseSessionInlineDragResolvedDrop | undefined;
             act(() => { resolved = hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 520 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission).toMatchObject({ status: 'allowed',
-                effect: { actionId: 'session.section.set', input: { sessionId: 's2', sectionId: folderId } } });
+                effect: { actionId: 'session.section.set', input: { sessionIds: ['s2'], sectionId: folderId } } });
             expect(resolved!.geometry).toMatchObject({ kind: 'outline',
                 targetId: treeRowId.folder(ACTIVE_SCOPE.serverId, folderId), geometry: { top: 400, height: 40 } });
         } finally {
@@ -1097,7 +1104,7 @@ describe('useSessionListRowInteractions', () => {
 
         expect(folderAssignmentRequests()).toEqual([expect.objectContaining({
             token: MUTATION_SCOPE.credentials.token, serverUrl: MUTATION_SCOPE.serverUrl,
-            input: { folderId: 'folder-a' },
+            input: { sessionIds: ['s1'], op: { kind: 'folder', request: { folderId: 'folder-a' } } },
         })]);
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: 's1' })])
             .toEqual({ sessionId: 's1', folderId: 'folder-a' });

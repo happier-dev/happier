@@ -9152,10 +9152,12 @@ export const ru: TranslationStructure = {
     selectionTagsPromptMessage: 'Разделяйте теги запятыми.',
     selectionTagsPlaceholder: 'тег-один, тег-два',
     selectionCancelA11yLabel: 'Отменить выбор сессий',
-    selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+    selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed} из ${total}`,
     selectionCancelRunningA11yLabel: 'Отменить действие для выбранных сессий',
-    selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-    selectionDismissResultA11yLabel: 'Скрыть результат действия для выбранных сессий',
+    selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) =>
+        [action, ...[succeeded > 0 ? `${succeeded} готово` : null, failed > 0 ? `${failed} с ошибкой` : null, skipped > 0 ? `${skipped} пропущено` : null, cancelled > 0 ? `${cancelled} отменено` : null].filter(Boolean)].join(' · '),
+    selectionStop: 'Остановить',
+    selectionSelectFailed: 'Выбрать неудачные',
     selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
     selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
 

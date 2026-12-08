@@ -1,12 +1,12 @@
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
-import { CreateOrUpdateSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { CreateOrUpdateSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagRequestSchema, SetWorkflowFolderAssignmentResponseV1Schema, type MutateSessionTagAssignmentsRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionSections';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { setSessionFolderAssignment as setOrganizationFolderAssignmentAtEndpoint } from '@/sync/api/session/sessionOrganizationApi';
+import { applySessionOrganizationBatch } from '@/sync/api/session/sessionOrganizationApi';
 import type { SessionOrganizationDisplayState } from '@/sync/domains/session/organization';
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -15,7 +15,7 @@ import { allocateSessionOrganizationFolderId, upsertSessionFolder } from './upse
 import { upsertSessionTag } from './upsertSessionTag';
 import { deleteSessionFolder } from './deleteSessionFolder';
 import { deleteSessionTag } from './deleteSessionTag';
-import { setSessionFolderAssignment } from './setSessionFolderAssignment';
+import { setSessionFolderAssignments } from './setSessionFolderAssignment';
 import { setSessionTagAssignments } from './setSessionTagAssignments';
 
 export function isSessionOrganizationResourceAction(actionId: HomeDomainActionIdV1): boolean {
@@ -53,13 +53,12 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
                             buildSessionOrganizationServerKey(account.serverId, id)]);
                         if (folders.every(folder => folder !== undefined)) return { folders, folderAssignments: [] };
                     }
-                    if (actionId === 'session.section.set' && request.assignmentSessionIds?.length === 1) {
-                        const sessionId = request.assignmentSessionIds[0]!;
-                        const assignment = state.sessionOrganizationFolderAssignmentsBySessionKey[
-                            buildSessionOrganizationSessionKey(account.serverId, sessionId)];
-                        if (assignment) return { folders: [], folderAssignments: assignment.folderId === null ? [] : [
-                            { sessionId, folderId: assignment.folderId },
-                        ] };
+                    if (actionId === 'session.section.set' && request.assignmentSessionIds?.length) {
+                        const assignments = request.assignmentSessionIds.map(sessionId => ({ sessionId,
+                            assignment: state.sessionOrganizationFolderAssignmentsBySessionKey[
+                                buildSessionOrganizationSessionKey(account.serverId, sessionId)] }));
+                        if (assignments.every(entry => entry.assignment)) return { folders: [], folderAssignments: assignments
+                            .flatMap(({ sessionId, assignment }) => assignment!.folderId === null ? [] : [{ sessionId, folderId: assignment!.folderId }]) };
                     }
                     let snapshotReceived = false;
                     const snapshot = await fetchAndApplySessionOrganizationSnapshot({ ...params, request,
@@ -73,12 +72,15 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
                 },
                 upsertFolder: request => upsertSessionFolder({ ...params, request }),
                 deleteFolder: request => deleteSessionFolder({ ...params, request }),
-                setAssignment: (sessionId, folderId) => setSessionFolderAssignment({ ...params, sessionId, folderId }),
+                setAssignments: (sessionIds, folderId) => setSessionFolderAssignments({ ...params, sessionIds, folderId }),
                 setWorkflowAssignment: async (entityId, folderId) => {
-                    const result = await setOrganizationFolderAssignmentAtEndpoint({ ...params,
-                        sessionId: entityId, request: { entityKind: 'workflow', folderId },
+                    const response = await applySessionOrganizationBatch({ ...params,
+                        request: { sessionIds: [entityId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId } } },
                     });
                     account.assertCurrent();
+                    const entry = response.results[0]!;
+                    if (!entry.ok) return { ok: false, errorCode: entry.error, error: entry.error };
+                    const result = SetWorkflowFolderAssignmentResponseV1Schema.parse(entry.result);
                     getStorage().getState().acknowledgeWorkflowFolderAssignment(account.serverId, entityId, result.folderId);
                     return result;
                 },
@@ -88,7 +90,7 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
         let result: unknown;
         switch (actionId) {
             case 'session.tags.set': {
-                const request = getActionSpec(actionId).inputSchema.parse(input) as { sessionId: string } & import('@happier-dev/protocol/sessions/organization/mutations').MutateSessionTagAssignmentsRequest;
+                const request = getActionSpec(actionId).inputSchema.parse(input) as { sessionIds: string[] } & MutateSessionTagAssignmentsRequest;
                 result = await setSessionTagAssignments({ ...params, ...request });
                 break;
             }

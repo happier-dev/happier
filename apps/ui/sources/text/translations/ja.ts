@@ -11250,10 +11250,12 @@ localTailscale: {
     selectionTagsPromptMessage: 'タグをカンマで区切って入力してください。',
     selectionTagsPlaceholder: 'タグ1, タグ2',
     selectionCancelA11yLabel: 'セッション選択をキャンセル',
-    selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+    selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed}/${total}`,
     selectionCancelRunningA11yLabel: '選択したセッションの操作をキャンセル',
-    selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-    selectionDismissResultA11yLabel: '選択したセッション操作の結果を閉じる',
+    selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) =>
+        [action, ...[succeeded > 0 ? `完了 ${succeeded}` : null, failed > 0 ? `失敗 ${failed}` : null, skipped > 0 ? `スキップ ${skipped}` : null, cancelled > 0 ? `キャンセル ${cancelled}` : null].filter(Boolean)].join(' · '),
+    selectionStop: '停止',
+    selectionSelectFailed: '失敗したものを選択',
     selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
     selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
 

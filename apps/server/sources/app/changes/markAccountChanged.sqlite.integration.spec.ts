@@ -16,6 +16,7 @@ import { logger } from '@/utils/logging/log';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { readAccountChangesPage } from './readAccountChangesPage';
+import { markSessionOrganizationChanged } from '@/app/session/organization/changes';
 
 describe("terminal AccountChange publication on SQLite", () => {
     let harness: LightSqliteHarness | undefined;
@@ -664,6 +665,42 @@ describe("terminal AccountChange publication on SQLite", () => {
             observed = next;
         }
         expect(fullReads).toBe(0);
+    });
+
+    it('keeps pin and standing Session ids exact only for readers that saw the coalesced predecessor', async () => {
+        const account = await db.account.create({ data: { publicKey: 'organization-row-hints' } });
+        const compatibility = evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: {
+                v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+            },
+        }).evaluation;
+        const publish = async (scope: 'pins' | 'attentionStandings' | 'tagAssignments', sessionIds: string[]) =>
+            (await inTx(tx => markSessionOrganizationChanged(tx, { accountId: account.id, scope, sessionIds }))).resolveCursor();
+        const read = async (after: number) => {
+            const result = await readAccountChangesPage({ accountId: account.id, after, limit: 50,
+                compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
+                    authenticationEvidence: undefined }) });
+            if (result.status !== 'ok') throw new Error(`Unexpected organization page: ${result.status}`);
+            return result.page.changes.map(change => change.hint);
+        };
+
+        const firstPin = await publish('pins', ['s-1']);
+        expect(await read(0)).toEqual([{ sessionOrganization: true, scope: 'pins', sessionIds: ['s-1'] }]);
+        const secondPin = await publish('pins', ['s-2']);
+        // A reader that applied the first pin learns exactly the second one.
+        expect(await read(firstPin)).toEqual([{ sessionOrganization: true, scope: 'pins', sessionIds: ['s-2'] }]);
+        // A reader behind the coalesced first pin cannot be told which rows moved.
+        expect(await read(0)).toEqual([{ sessionOrganization: true, scope: 'pins' }]);
+
+        // Another organization scope never replaces the pin row or its standing sibling.
+        await publish('attentionStandings', ['s-3']);
+        await publish('tagAssignments', ['s-4']);
+        expect(await read(secondPin)).toEqual([
+            { sessionOrganization: true, scope: 'attentionStandings', sessionIds: ['s-3'] },
+            { sessionOrganization: true, scope: 'tagAssignments', sessionIds: ['s-4'] },
+        ]);
+        expect((await read(0)).map(hint => (hint as { scope?: string }).scope))
+            .toEqual(['pins', 'attentionStandings', 'tagAssignments']);
     });
 
     it('accepts all direct and relation-nullified Collection rows of one admitted mutation', async () => {

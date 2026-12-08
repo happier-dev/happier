@@ -81,7 +81,7 @@ export const ACTION_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<ActionId, strin
   "projects.inspect": "{\"workspace\":{\"serverId\":\"home\",\"workspaceId\":\"example\",\"machineId\":\"machine-1\",\"rootPath\":\"/workspace\"}}",
   "projects.worktree.ports.reassign": "{\"workspace\":{\"serverId\":\"home\",\"workspaceId\":\"example\",\"machineId\":\"machine-1\",\"rootPath\":\"/workspace\"}}",
   "projects.manifest.update": "{\"workspace\":{\"serverId\":\"home\",\"workspaceId\":\"example\",\"machineId\":\"machine-1\",\"rootPath\":\"/workspace\"},\"expectedBasis\":{\"kind\":\"absent\"},\"bytes\":\"example\"}",
-  "session.organization.pin.set": "{\"pinned\":false,\"sessionId\":\"session-1\"}",
+  "session.organization.pin.set": "{\"pinned\":false,\"sessionIds\":[\"session-1\"]}",
   "widgets.catalog.list": "{\"surface\":{\"serverId\":\"home\",\"accountId\":\"example\",\"owner\":{\"kind\":\"home\"}}}",
   "widgets.item.list": "{\"surface\":{\"serverId\":\"home\",\"accountId\":\"example\",\"owner\":{\"kind\":\"home\"}}}",
   "widgets.item.add": "{\"surface\":{\"serverId\":\"home\",\"accountId\":\"example\",\"owner\":{\"kind\":\"home\"}},\"instance\":{\"v\":1,\"id\":\"example\",\"definition\":{\"kind\":\"installed\",\"surface\":{\"pluginId\":\"example.widgets\",\"localId\":\"example\"}},\"bindings\":{}}}",

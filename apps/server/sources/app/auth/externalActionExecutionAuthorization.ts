@@ -105,6 +105,8 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionListActionId, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionSessionBatchBodyBoundV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentActionIdV1,
     DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -3585,6 +3587,16 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
         || getActionSpec(actionId).sideEffectClass === 'write' && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
 }
 
+/** A Session-list body names its Sessions and its own op's single-entity request; any other op is not this Action. */
+function readSessionBatchActionInput(opKind: string, body: unknown): Readonly<Record<string, unknown>> | null {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    const op = Reflect.get(body, 'op');
+    if (!op || typeof op !== 'object' || Array.isArray(op) || Reflect.get(op, 'kind') !== opKind) return null;
+    const request = Reflect.get(op, 'request');
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return null;
+    return { ...request as Record<string, unknown>, sessionIds: Reflect.get(body, 'sessionIds') };
+}
+
 /** Match the canonical schema and transport rather than a parallel route permission. */
 function isAccountActionHttpOperation(actionId: string,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -3612,9 +3624,11 @@ function isAccountActionHttpOperation(actionId: string,
         const expectedMute = resolveSessionFollowActionRequest(actionId, parsedMute.data);
         return expectedMute.path === proof.path && sameManagedInput(expectedMute.body, proof.body);
     }
-    const input = isUsagePriceActionIdV1(actionId)
+    const input = transport.sessionBatchOp !== undefined ? readSessionBatchActionInput(transport.sessionBatchOp, proof.body)
+        : isUsagePriceActionIdV1(actionId)
         ? (proof.routeInput === undefined ? proof.body ?? {} : proof.routeInput)
         : proof.routeInput ?? proof.body;
+    if (input === null) return false;
     // GET binding omits the existing domain version marker from its query.
     // Restore only that marker; all values/defaults still pass the Action schema.
     // Discussion content has already been sealed by the installed host. The
@@ -5285,6 +5299,9 @@ export async function verifyExternalActionDomainExecutionRequest(
     for (const sessionId of sessionIds) {
         if (!await isExternalActionSessionTargetWithinGrant(verified.binding, sessionId)) return refuse('resolved_target');
     }
+    // A Session-list root admitted one exact Session set; its batch effect names exactly that set, never a subset or a sibling.
+    if (new URL(proof.path, 'http://home.invalid').pathname === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1
+        && !isExternalActionSessionBatchBodyBoundV1(verified.binding, proof.body)) return refuse('resolved_target');
     if (verified.binding.handoffPreflight && (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
         || proof.path !== `/v1/machines/${encodeURIComponent(verified.binding.machineId)}`)) return refuse('verification_purpose');
     const relay = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);

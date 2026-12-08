@@ -16,7 +16,8 @@ import { type AxiosResponse } from 'axios';
 import { createHash, randomUUID } from 'node:crypto';
 import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetSessionFolderAssignmentResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, readSessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { AccountApiTokensCreateHttpInputV1Schema, type AccountApiTokenEncryptionAccessV2, type AccountApiTokensCreateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -1735,10 +1736,18 @@ export function createAccountServerActionDeps(input: Readonly<{
           },
           deleteFolder: folder => request('DELETE', `/v2/session-organization/folders/${encodeURIComponent(folder.folderId)}`,
             DeleteSessionOrganizationFolderResponseSchema, folder),
-          setAssignment: (sessionId, folderId) => request('PUT', `/v2/session-organization/folder-assignments/${encodeURIComponent(sessionId)}`,
-            SetSessionFolderAssignmentResponseSchema, { folderId }),
-          setWorkflowAssignment: (entityId, folderId) => request('PUT', `/v2/session-organization/folder-assignments/${encodeURIComponent(entityId)}`,
-            SetWorkflowFolderAssignmentResponseV1Schema, { entityKind: 'workflow', folderId }),
+          setAssignments: (sessionIds, folderId) => request('POST', SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
+            SessionOrganizationBatchResponseV1Schema, { sessionIds: [...sessionIds], op: { kind: 'folder', request: { folderId } } }),
+          setWorkflowAssignment: async (entityId, folderId) => {
+            const written = await request('POST', SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema,
+              { sessionIds: [entityId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId } } });
+            if ('ok' in written) return written;
+            const entry = readSessionOrganizationBatchResponseV1([entityId], written)?.results[0];
+            if (!entry) return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+            if (!entry.ok) return { ok: false, errorCode: entry.error, error: entry.error };
+            const result = SetWorkflowFolderAssignmentResponseV1Schema.safeParse(entry.result);
+            return result.success ? result.data : { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+          },
         });
       }
       if (isReviewHumanActionIdV1(actionId)) {

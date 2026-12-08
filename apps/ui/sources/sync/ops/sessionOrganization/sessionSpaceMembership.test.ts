@@ -190,7 +190,7 @@ describe('Space membership through the Action front door', () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://membership.example');
         expect(credentials).toBeTruthy();
-        await setSessionTagLabels({ credentials: credentials!, serverId: f.serverId, sessionId: 's', tags: [] });
+        await setSessionTagLabels({ credentials: credentials!, serverId: f.serverId, sessionIds: ['s'], tags: [] });
         expect(f.read().assigned.sort()).toEqual([c!, b].sort());
         expect(await f.execute('session.space_membership.set', f.input('b', 'remove'), f.context)).toMatchObject({ ok: true,
             result: { smartMatchMayRemain: true } });
@@ -202,7 +202,7 @@ describe('Space membership through the Action front door', () => {
         const { setSessionTagLabels } = await import('./setSessionTagLabels');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://membership.example');
-        await setSessionTagLabels({ credentials: credentials!, serverId: f.serverId, sessionId: 's', tags: [] });
+        await setSessionTagLabels({ credentials: credentials!, serverId: f.serverId, sessionIds: ['s'], tags: [] });
         expect(f.read().assigned).toEqual(['private', 'unavailable-display']);
     });
 

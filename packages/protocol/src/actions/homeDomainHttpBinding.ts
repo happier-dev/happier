@@ -60,7 +60,7 @@ function appendQueryValue(query: URLSearchParams, key: string, value: unknown): 
  * shape while REST-shaped families avoid a second client-owned route table.
  */
 export function bindHomeDomainHttpRequestV1(params: Readonly<{
-  transport: Readonly<{ method: string; path: string; preservePathFieldsInBody?: true }>;
+  transport: Readonly<{ method: string; path: string; preservePathFieldsInBody?: true; sessionBatchOp?: string }>;
   inputSchema: z.ZodMiniType;
   input: unknown;
 }>): HomeDomainHttpRequestV1 {
@@ -88,6 +88,14 @@ export function bindHomeDomainHttpRequestV1(params: Readonly<{
       path: encoded.length > 0 ? `${path}?${encoded}` : path,
       body: undefined,
     };
+  }
+
+  if (params.transport.sessionBatchOp !== undefined) {
+    // A Session-list Action names its Sessions and the op's existing single-entity request.
+    // The Home selection (`serverId`) routes the request and is never part of the body.
+    const { sessionIds, serverId: _serverId, ...request } = remaining;
+    return { method: params.transport.method, path, body: projectNativeJsonValueForTransport({
+      sessionIds, op: { kind: params.transport.sessionBatchOp, request } }) };
   }
 
   return { method: params.transport.method, path,

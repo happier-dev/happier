@@ -19,7 +19,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
-    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Server } from "socket.io";
@@ -674,6 +674,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let deploymentReadAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentReadAdmission'];
         let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationV1['binding']['registryAppUpdateAdmission'];
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+        let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
         let teamCredentialResourceId: string | undefined;
         let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
         let deploymentNativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
@@ -696,6 +697,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
+                sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
                 contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
             } catch {
@@ -762,6 +764,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                 ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
                 ...discussionOperands,
+                ...sessionBatchOperands,
                 ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                 ...(handoffAdmission ? { handoffAdmission } : {}),
                 ...(request.managedContinuation ? { managedContinuation: request.managedContinuation } : {}),

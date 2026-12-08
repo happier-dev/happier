@@ -65,6 +65,37 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsCompleteByServerId['server-a']).toBe(true);
     });
 
+    it('splits a scoped read naming more Sessions than one snapshot admits into chunks and applies each', async () => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } = await import('@happier-dev/protocol/sessions/organization/constants');
+        mocks.fetchAccountEncryptionMode.mockResolvedValue({ mode: 'plain', updatedAt: 0 });
+        const sessionIds = Array.from({ length: SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS + 2 }, (_, index) => `s${index}`);
+        const queries: URLSearchParams[] = [];
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            const query = new URL(path, 'https://home.test').searchParams;
+            queries.push(query);
+            const named = query.get('assignmentSessionIds')?.split(',') ?? [];
+            return jsonResponse({ snapshot: {
+                schemaVersion: 1, version: 1, pins: [], folders: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+                folderAssignments: named.map(sessionId => ({ sessionId, folderId: 'section' })),
+            } });
+        });
+
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+            serverId: 'server-a', request: { includeFolders: true, includeTags: false, includeLabels: false, assignmentSessionIds: sessionIds } });
+
+        expect(queries.map(query => query.get('assignmentSessionIds')?.split(',').length))
+            .toEqual([SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS, 2]);
+        // Definitions are read once; later chunks carry only their Sessions.
+        expect(queries.map(query => query.get('includeFolders'))).toEqual(['true', 'false']);
+        for (const sessionId of [sessionIds[0]!, sessionIds.at(-1)!]) {
+            expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
+                buildSessionOrganizationSessionKey('server-a', sessionId)]).toEqual({ sessionId, folderId: 'section' });
+        }
+    });
+
     it('reads one snapshot for concurrent boot callers of the same Account request, and again after a Home wake', async () => {
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const { invalidateHomeAccountReadJoins } = await import('@/sync/runtime/orchestration/homeAccountChange');

@@ -100,7 +100,7 @@ describe("registerApiRoutes", () => {
         expect(app.routes.has("POST /v1/daemon/plugins/webhooks/claim")).toBe(true);
         expect(app.routes.has("POST /v1/plugins/webhooks/:opaqueRouteId")).toBe(true);
         expect(app.routes.has("GET /v2/session-organization")).toBe(true);
-        expect(app.routes.has("PUT /v2/session-organization/pins/:sessionId")).toBe(true);
+        expect(app.routes.has("POST /v2/session-organization/batch")).toBe(true);
         // Team invitation transports. Every one is a POST so a bearer never
         // reaches a URL, a referrer, or a browser history entry.
         expect(app.routes.has("POST /v1/teams/invitations/create")).toBe(true);

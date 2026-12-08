@@ -95,8 +95,9 @@ const [
     import('@/sync/api/capabilities/serverFeaturesClient'),
 ]);
 let homeA: string;
-const pinPath = '/v2/session-organization/pins/sess_a';
-const tagsPath = '/v2/session-organization/tag-assignments/sess_a';
+const organizationBatchPath = '/v2/session-organization/batch';
+const organizationRequestsFor = (kind: 'pin' | 'tags') => home.requestsFor(organizationBatchPath)
+    .filter(request => (request.input as { op?: { kind?: string } } | undefined)?.op?.kind === kind);
 let keyboardRegistration: ReturnType<typeof import('@/keyboard/KeyboardShortcutProvider').useKeyboardShortcutContextSnapshot>['registration'] = null;
 const nativeBoundary = vi.hoisted(() => ({ pathname: '', platformOs: 'ios' as 'ios' | 'android', window: { width: 390, height: 844 } }));
 let filteredListingEnabled = false;
@@ -552,8 +553,10 @@ describe('SessionsList (native virtualization)', () => {
         // Credential observers must be able to prove its Account before retaining them.
         setWarmCacheAccountScope('account-a');
         home.answer(homeA, '/v1/account/profile?includeDeploymentArrival=1', { body: { id: 'account-a' } });
-        home.answer(homeA, pinPath, { body: { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
-        home.answer(homeA, tagsPath, { body: { sessionId: 'sess_a', tagIds: ['fixture-tag-2'] } });
+        home.answer(homeA, organizationBatchPath, { select: input => ({ body: { results: [{ sessionId: 'sess_a', ok: true,
+            result: (input as { op: { kind: string } }).op.kind === 'pin'
+                ? { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } }
+                : { sessionId: 'sess_a', tagIds: ['fixture-tag-2'] } }] } }) });
         const ordinaryFeatures = createRootLayoutFeaturesResponse({
             // This fixture is the ordinary, unfiltered pane producer.
             features: { search: { enabled: true }, sessions: { folders: { enabled: false }, filteredListing: { enabled: false } } },
@@ -2472,10 +2475,10 @@ describe('SessionsList (native virtualization)', () => {
             first.props.onTogglePinned();
         });
         await flushHookEffects();
-        await waitForHomeGovernance(() => expect(home.requestsFor(pinPath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toHaveLength(1));
 
-        expect(home.requestsFor(pinPath)).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { pinned: true }, token: home.findByServerUrl('https://server-a.example.test')?.token,
+        expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: home.findByServerUrl('https://server-a.example.test')?.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => {
@@ -2889,10 +2892,10 @@ describe('SessionsList (native virtualization)', () => {
             first.props.onSetTags(['urgent']);
         });
         await flushHookEffects();
-        await waitForHomeGovernance(() => expect(home.requestsFor(tagsPath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toHaveLength(1));
 
-        expect(home.requestsFor(tagsPath)).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] }, token: home.findByServerUrl('https://server-a.example.test')?.token,
+        expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } }, token: home.findByServerUrl('https://server-a.example.test')?.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
         expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({

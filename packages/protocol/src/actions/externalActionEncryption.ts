@@ -36,6 +36,8 @@ import {
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTeamQuotaResourceIdV1,
   projectExternalActionDiscussionOperandsV1,
+  projectExternalActionSessionBatchEnvelopeOperandsV1,
+  projectExternalActionSessionBatchOperandsV1,
   projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentLinkReplacementV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1,
@@ -163,6 +165,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
   const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
+  const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
@@ -175,6 +178,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...discussionOperands,
+    ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
     payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: 'predecessor', kind, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
@@ -215,7 +219,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
       | 'plaintext_binding' | 'contributed_action_admission' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
-      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'managed_admission' | 'discussion_admission' | 'plaintext_limit';
+      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
 }>): Readonly<{ input: z.infer<typeof StrictJsonValueSchema>;
@@ -267,6 +271,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'discussion_admission';
     if (!sameStrictJsonValue(projectExternalActionDiscussionOperandsV1(decoded.data.actionId, decoded.data.input),
       projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();
+    phase = 'session_batch_admission';
+    if (!sameStrictJsonValue(projectExternalActionSessionBatchOperandsV1(decoded.data.actionId, decoded.data.input),
+      projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();
     if (!sameStrictJsonValue(projectWorkspaceSyncAdmissionInputV1(decoded.data.actionId, decoded.data.input),
       envelope.workspaceSyncAdmission)) return refused();
     phase = 'managed_admission';

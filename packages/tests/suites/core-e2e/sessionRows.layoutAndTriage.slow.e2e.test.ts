@@ -61,20 +61,21 @@ it('keeps the UI and CLI layout in sync and applies only the selected triage eff
         const execute: Parameters<typeof executeSessionTriage>[0]['execute'] =
             (id, value) => client.execute(id, value, context(client.serverId));
         const effects = () => fixture.requestProxy!.entries().filter(request =>
-            (request.method === 'PUT' && request.path === `/v2/session-organization/attention-standings/${sessionId}`)
+            (request.method === 'POST' && request.path === '/v2/session-organization/batch')
             || (request.method === 'POST' && request.path === `/v2/sessions/${sessionId}/read-state`));
         const remindAt = Date.now() + 60 * 60 * 1000;
         expect(await executeSessionTriage({ verb: 'snooze', remindAt, targets: [target], execute })).toMatchObject([
             { result: { ok: true, result: { standing: { remindAt } } } },
         ]);
-        expect(effects().map(request => request.method)).toEqual(['PUT']);
+        expect(effects().map(request => request.method)).toEqual(['POST']);
         expect(await executeSessionTriage({ verb: 'snooze', remindAt, targets: [{ ...target, agentStateVersion: 1 }], execute }))
             .toMatchObject([{ result: { ok: false, errorCode: SESSION_ATTENTION_CHANGED } }]);
-        expect(effects().map(request => request.statusCode)).toEqual([200, 409]);
+        // A refused Session is its own batch entry; the batch call itself succeeds.
+        expect(effects().map(request => request.statusCode)).toEqual([200, 200]);
         expect(await executeSessionTriage({ verb: 'settle', targets: [target], execute }))
             .toMatchObject([{ result: { ok: true } }]);
         expect(effects().map(request => [request.method, request.statusCode])).toEqual([
-            ['PUT', 200], ['PUT', 409], ['PUT', 200], ['POST', 200],
+            ['POST', 200], ['POST', 200], ['POST', 200], ['POST', 200],
         ]);
     } finally {
         try { await ui?.close(); } finally {

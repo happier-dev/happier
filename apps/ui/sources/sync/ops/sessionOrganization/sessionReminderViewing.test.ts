@@ -9,13 +9,17 @@ import { createDeferred, standardCleanup } from '@/dev/testkit';
 
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { beginSessionReminderViewing } from './sessionReminderViewing';
-import { setSessionAttentionStanding } from './setSessionAttentionStanding';
+import { setSessionAttentionStandings } from './setSessionAttentionStanding';
 
+// `setSessionAttentionStanding` answers one Session of the batch: its acknowledged result.
 const api = vi.hoisted(() => ({ setSessionAttentionStanding: vi.fn() }));
 // HTTP is the boundary; scope resolution, optimistic state, and reconciliation remain real.
 vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>(),
-    setSessionAttentionStanding: api.setSessionAttentionStanding,
+    applySessionOrganizationBatch: async ({ serverUrl, request }: { serverUrl?: string; request: { sessionIds: string[]; op: { request: unknown } } }) => ({
+        results: await Promise.all(request.sessionIds.map(async sessionId => ({ sessionId, ok: true,
+            result: await api.setSessionAttentionStanding({ serverUrl, sessionId, request: request.op.request }) }))),
+    }),
 }));
 
 const SERVER_URL = 'https://reminder-viewing.example';
@@ -168,7 +172,7 @@ describe('session reminder viewing', () => {
         await vi.waitFor(() => expect(api.setSessionAttentionStanding).toHaveBeenCalledTimes(1));
         const replacement = { sessionId: SESSION_ID, standing: false, remindAt: 2000, updatedAt: 2 };
         api.setSessionAttentionStanding.mockResolvedValueOnce({ standing: replacement });
-        await setSessionAttentionStanding({ credentials, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 2000 });
+        await setSessionAttentionStandings({ credentials, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 2000 });
         if (outcome === 'success') clearResponse.resolve({ standing: null });
         else clearResponse.reject(new Error('offline'));
         await vi.waitFor(() => expect(store.getState().sessionOrganizationOptimisticRecords).toEqual({}));

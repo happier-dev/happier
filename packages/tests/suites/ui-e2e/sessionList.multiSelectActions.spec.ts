@@ -46,7 +46,7 @@ const testIds = {
   selectionCount: 'session-list-selection-count',
   selectionProgress: 'session-list-selection-progress',
   selectionResult: 'session-list-selection-result',
-  selectionResultDismiss: 'session-list-selection-result-dismiss',
+  selectionCancel: 'session-list-selection-cancel',
   selectionAction: (actionId: string) => `session-list-selection-action-${safeActionId(actionId)}`,
   selectionConfirm: (actionId: string) => `session-list-selection-confirm-${safeActionId(actionId)}`,
 } as const;
@@ -210,14 +210,9 @@ async function expectBulkResult(params: Readonly<{
   await expect(result).toHaveAttribute('data-skipped-count', String(params.skipped ?? 0), { timeout: 60_000 });
 }
 
-async function dismissSelectionResult(page: Page): Promise<void> {
-  const dismiss = page.getByTestId(testIds.selectionResultDismiss);
-  await dismiss.waitFor({ state: 'visible', timeout: 5_000 }).then(
-    async () => {
-      await dismiss.click();
-    },
-    () => undefined,
-  );
+/** The bar stays after an action (the selection survives it), so leaving is the bar's own ✕. */
+async function exitSelection(page: Page): Promise<void> {
+  await page.getByTestId(testIds.selectionCancel).click();
   await expect(page.getByTestId(testIds.selectionActionBar)).toHaveCount(0, { timeout: 60_000 });
 }
 
@@ -349,7 +344,10 @@ test.describe('ui e2e: session list multi-select actions', () => {
       token,
       sessionIds: selectedIds,
     });
-    await dismissSelectionResult(page);
+    // The selection survives the action and the verbs re-derive, so a second action needs no reselect.
+    await expectSelectionCount(page, selectedIds.length);
+    await expect(page.getByTestId(testIds.selectionAction('ui.session.unpin'))).toHaveCount(1, { timeout: 60_000 });
+    await exitSelection(page);
   });
 
   test('selects a Shift range and archives it with progress and result state @smoke', async ({ page }) => {
@@ -434,6 +432,6 @@ test.describe('ui e2e: session list multi-select actions', () => {
       await expect(page.getByTestId(testIds.row(sessionId))).toHaveCount(0, { timeout: 120_000 });
     }
 
-    await dismissSelectionResult(page);
+    await exitSelection(page);
   });
 });

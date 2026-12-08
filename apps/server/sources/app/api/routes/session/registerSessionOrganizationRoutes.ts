@@ -1,9 +1,7 @@
 import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_LEGACY_MAX_ATTENTION_STANDINGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, SetSessionFolderAssignmentRequestSchema, SetSessionFolderAssignmentResponseSchema, SetSessionPinRequestSchema, SetSessionPinResponseSchema, MutateSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, sessionOrganizationSnapshotRequestFromQueryV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
-import { SESSION_ATTENTION_CHANGED, SetSessionAttentionStandingRequestSchema, SetSessionAttentionStandingResponseSchema } from '@happier-dev/protocol/sessions/organization/standings';
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema } from '@happier-dev/protocol/sessions/organization/appearances';
 import { z } from "zod/mini";
 import { ResourceSpaceMembershipMutationV1Schema, ResourceSpaceMembershipMutationResultV1Schema, ResourceSpaceMembershipQueryV1Schema, ResourceSpaceMembershipQueryResultV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
@@ -11,21 +9,18 @@ import { mutateResourceSpaceMembership } from '@/app/session/organization/organi
 import { fetchResourceSpaceMemberships } from '@/app/session/organization/organizationQueries';
 
 import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
+import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
     deleteSessionOrganizationFolder,
     deleteSessionOrganizationLabel,
     deleteSessionOrganizationTag,
     importLegacySessionOrganization,
     moveSessionFolderAssignments,
-    setSessionAttentionStanding,
+    applySessionOrganizationBatch,
     setSessionAppearance,
-    setSessionFolderAssignment,
-    setWorkflowFolderAssignment,
-    setSessionPin,
-    setSessionTagAssignments,
     upsertSessionOrganizationLabel,
     upsertSessionOrganizationTag,
     upsertSessionOrganizationFolder,
@@ -121,80 +116,6 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         }
 
         return reply.send({ snapshot });
-    });
-
-    app.put("/v2/session-organization/pins/:sessionId", {
-        preHandler: app.authenticate,
-        config: { apiTokenSessionAction: 'session.organization.pin.set',
-            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
-        schema: {
-            params: sessionIdParamsSchema,
-            body: SetSessionPinRequestSchema,
-            response: {
-                200: SetSessionPinResponseSchema,
-                400: z.object({ error: z.literal("invalid-session-pin") }),
-                404: z.object({ error: z.literal("Session not found") }),
-                409: z.object({ error: z.literal("session-pin-limit-exceeded"), limit: z.int() }),
-            },
-        },
-    }, async (request, reply) => {
-        const parsedParams = sessionIdParamsSchema.safeParse(request.params);
-        const parsedBody = SetSessionPinRequestSchema.safeParse(request.body);
-        if (!parsedParams.success || !parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-pin" });
-        }
-
-        // The mutation transaction decides access once, under the Account admission.
-        const result = await setSessionPin({
-            accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            request: parsedBody.data,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if ("error" in result) {
-            if (result.error === "session-not-found") {
-                return reply.code(404).send({ error: "Session not found" });
-            }
-            return reply.code(409).send({ error: result.error, limit: result.limit });
-        }
-
-        return reply.send(result);
-    });
-
-    app.put("/v2/session-organization/attention-standings/:sessionId", {
-        preHandler: app.authenticate,
-        config: { apiTokenSessionAction: 'session.attention.set',
-            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
-        schema: {
-            params: sessionIdParamsSchema,
-            body: SetSessionAttentionStandingRequestSchema,
-            response: {
-                200: SetSessionAttentionStandingResponseSchema,
-                400: z.object({ error: z.literal("invalid-session-attention-standing") }),
-                404: z.object({ error: z.literal("Session not found") }),
-                409: z.object({ error: z.literal(SESSION_ATTENTION_CHANGED) }),
-            },
-        },
-    }, async (request, reply) => {
-        const parsedParams = sessionIdParamsSchema.safeParse(request.params);
-        const parsedBody = SetSessionAttentionStandingRequestSchema.safeParse(request.body);
-        if (!parsedParams.success || !parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-attention-standing" });
-        }
-
-        // The mutation transaction decides access once, under the Account admission.
-        const result = await setSessionAttentionStanding({
-            accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            request: parsedBody.data,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if ("error" in result) {
-            if (result.error === SESSION_ATTENTION_CHANGED) return reply.code(409).send({ error: result.error });
-            return reply.code(404).send({ error: "Session not found" });
-        }
-
-        return reply.send(result);
     });
 
     app.put("/v2/session-organization/appearances/:sessionId", {
@@ -352,50 +273,6 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             accountId: request.userId,
             request: parsedBody.data,
         }));
-    });
-
-    folderRoutes.put("/v2/session-organization/folder-assignments/:sessionId", {
-        preHandler: app.authenticate,
-        config: { apiTokenSessionAction: 'session.section.set',
-            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
-        schema: {
-            params: sessionIdParamsSchema,
-            body: SetSessionFolderAssignmentRequestSchema,
-            response: {
-                200: z.union([SetSessionFolderAssignmentResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema]),
-                400: z.object({ error: z.literal("invalid-session-folder-assignment") }),
-                403: AccountRouteAuthenticationForbiddenResponseSchema,
-                404: z.object({ error: z.enum(['Session not found', 'Workflow not found']) }),
-            },
-        },
-    }, async (request, reply) => {
-        const parsedParams = sessionIdParamsSchema.safeParse(request.params);
-        const parsedBody = SetSessionFolderAssignmentRequestSchema.safeParse(request.body);
-        if (!parsedParams.success || !parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-folder-assignment" });
-        }
-
-        if (parsedBody.data.entityKind === 'workflow') {
-            await requirePresentUser(request, reply);
-            if (reply.sent) return reply;
-            const result = await setWorkflowFolderAssignment({ accountId: request.userId,
-                entityId: parsedParams.data.sessionId, folderId: parsedBody.data.folderId });
-            if (!('error' in result)) return reply.send(result);
-            return result.error === 'workflow-not-found' ? reply.code(404).send({ error: 'Workflow not found' })
-                : reply.code(400).send({ error: 'invalid-session-folder-assignment' });
-        }
-
-        const result = await setSessionFolderAssignment({
-            accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            folderId: parsedBody.data.folderId,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if ("error" in result) {
-            if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
-            return reply.code(400).send({ error: "invalid-session-folder-assignment" });
-        }
-        return reply.send(result);
     });
 
     folderRoutes.post("/v2/session-organization/folder-assignments/move", {
@@ -569,35 +446,34 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         }));
     });
 
-    app.put("/v2/session-organization/tag-assignments/:sessionId", {
+    app.post(SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, {
         preHandler: app.authenticate,
-        config: { apiTokenSessionAction: 'session.tags.set',
-            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
+        // Scoped credentials are admitted per op, on every listed Session, before any work.
+        config: { apiTokenSessionActionByBodyOp: SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1,
+            restrictedCredentialBinding: { scope: 'session', session: 'body.sessionIds', allowSessionRuntime: false } },
         schema: {
-            params: sessionIdParamsSchema,
-            body: MutateSessionTagAssignmentsRequestSchema,
+            body: SessionOrganizationBatchRequestV1Schema,
             response: {
-                200: SetSessionTagAssignmentsResponseSchema,
-                400: z.object({ error: z.literal("invalid-session-tag-assignments") }),
-                404: z.object({ error: z.literal("Session not found") }),
+                200: SessionOrganizationBatchResponseV1Schema,
+                403: AccountRouteAuthenticationForbiddenResponseSchema,
+                404: z.strictObject({ error: z.literal('not_found') }),
             },
         },
     }, async (request, reply) => {
-        const parsedParams = sessionIdParamsSchema.safeParse(request.params);
-        const parsedBody = MutateSessionTagAssignmentsRequestSchema.safeParse(request.body);
-        if (!parsedParams.success || !parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-tag-assignments" });
+        const { op } = request.body;
+        if (op.kind === 'folder') {
+            // Folders stay behind the Sessions feature gate that owns every other folder route.
+            if (!await isServerFeatureEnabledForHome('sessions', { request })) return reply.code(404).send({ error: 'not_found' });
+            if (op.request.entityKind === 'workflow') {
+                await requirePresentUser(request, reply);
+                if (reply.sent) return reply;
+            }
         }
-        const result = await setSessionTagAssignments({
+        // Each chunk's transaction decides access once, under the Account admission.
+        return reply.send({ results: await applySessionOrganizationBatch({
             accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            request: parsedBody.data,
+            request: request.body,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if ("error" in result) {
-            if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
-            return reply.code(400).send({ error: "invalid-session-tag-assignments" });
-        }
-        return reply.send(result);
+        }) });
     });
 }

@@ -1,10 +1,9 @@
-import type { SetSessionAttentionStandingRequest, SetSessionAttentionStandingResponse } from '@happier-dev/protocol/sessions/organization/standings';
+import { SetSessionAttentionStandingResponseSchema, type SetSessionAttentionStandingRequest } from '@happier-dev/protocol/sessions/organization/standings';
+import { SessionOrganizationBatchResponseV1Schema, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { setSessionAttentionStanding as setSessionAttentionStandingApi } from '@/sync/api/session/sessionOrganizationApi';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
-import { getStorage } from '@/sync/domains/state/storageStore';
 import { sessionOrganizationStoreFor } from './sessionOrganizationAccountStore';
+import { requireSingleSessionOrganizationResult, writeSessionOrganizationBatch, type SessionOrganizationBatchTransport } from './sessionOrganizationBatch';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 
 import { resolveSessionOrganizationMutationScope } from './sessionOrganizationMutationOwner';
@@ -14,55 +13,46 @@ import { markSessionAttentionSettled } from '@/activity/source/pendingNavigation
 
 const executeAttentionAction = createFrontDoorActionExecute();
 
-export async function setSessionAttentionStanding(params: Readonly<{
-    credentials: AuthCredentials;
-    serverId: string;
-    serverUrl?: string;
-    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
-    assertCurrent?: () => void;
-    sessionId: string;
-}> & SetSessionAttentionStandingRequest): Promise<SetSessionAttentionStandingResponse> {
-    params.assertCurrent?.();
-    const previousStanding = sessionOrganizationStoreFor(params).sessionOrganizationAttentionStandingsBySessionKey[
-        buildSessionOrganizationSessionKey(params.serverId, params.sessionId)
-    ];
-    const optimisticStanding = params.standing === null
-        ? null
-        : params.standing !== undefined
-            ? { sessionId: params.sessionId, standing: params.standing, updatedAt: Date.now() }
-            : typeof params.remindAt === 'number'
-                ? { sessionId: params.sessionId, standing: previousStanding?.standing ?? false, remindAt: params.remindAt, updatedAt: Date.now() }
-                : previousStanding == null
-                    ? null
-                    : { sessionId: params.sessionId, standing: previousStanding.standing, updatedAt: Date.now() };
-    const recordId = sessionOrganizationStoreFor(params).setSessionAttentionStandingOptimistic(params.serverId, params.sessionId, optimisticStanding);
-    try {
-        const response = await setSessionAttentionStandingApi({
-            credentials: params.credentials,
-            serverUrl: params.serverUrl,
-            requestAtEndpoint: params.requestAtEndpoint,
-            sessionId: params.sessionId,
-            request: params.standing !== undefined ? { standing: params.standing } : {
-                remindAt: params.remindAt ?? null,
-                ...(params.expectedAgentStateVersion !== undefined ? { expectedAgentStateVersion: params.expectedAgentStateVersion } : {}),
-            },
-        });
-        params.assertCurrent?.();
+/** One attention batch for the named Sessions of one Home, each with its own optimistic row. */
+export async function setSessionAttentionStandings(params: SessionOrganizationBatchTransport & Readonly<{
+    sessionIds: readonly string[];
+}> & SetSessionAttentionStandingRequest): Promise<SessionOrganizationBatchResponseV1> {
+    const request: SetSessionAttentionStandingRequest = params.standing !== undefined ? { standing: params.standing } : {
+        remindAt: params.remindAt ?? null,
+        ...(params.expectedAgentStateVersion !== undefined ? { expectedAgentStateVersion: params.expectedAgentStateVersion } : {}),
+    };
+    return await writeSessionOrganizationBatch({
+        ...params,
+        op: { kind: 'attentionStanding', request },
+        writeOptimistic: (sessionId) => {
+            const store = sessionOrganizationStoreFor(params);
+            const previousStanding = store.sessionOrganizationAttentionStandingsBySessionKey[
+                buildSessionOrganizationSessionKey(params.serverId, sessionId)
+            ];
+            const optimisticStanding = params.standing === null
+                ? null
+                : params.standing !== undefined
+                    ? { sessionId, standing: params.standing, updatedAt: Date.now() }
+                    : typeof params.remindAt === 'number'
+                        ? { sessionId, standing: previousStanding?.standing ?? false, remindAt: params.remindAt, updatedAt: Date.now() }
+                        : previousStanding == null
+                            ? null
+                            : { sessionId, standing: previousStanding.standing, updatedAt: Date.now() };
+            return store.setSessionAttentionStandingOptimistic(params.serverId, sessionId, optimisticStanding);
+        },
         // Confirm this write's own key through the optimistic-record owner: a second blind
         // optimistic write would republish this response over a newer reminder change that is
         // still in flight for the same Session.
-        sessionOrganizationStoreFor(params).confirmSessionOrganizationOptimistic(
-            recordId,
-            'sessionOrganizationAttentionStandingsBySessionKey',
-            buildSessionOrganizationSessionKey(params.serverId, params.sessionId),
-            response.standing,
-        );
-        if (params.standing === false) markSessionAttentionSettled({ serverId: params.serverId, sessionId: params.sessionId });
-        return response;
-    } catch (error) {
-        getStorage().getState().rollbackSessionOrganizationOptimistic(recordId);
-        throw error;
-    }
+        confirm: (recordId, entry) => {
+            sessionOrganizationStoreFor(params).confirmSessionOrganizationOptimistic(
+                recordId,
+                'sessionOrganizationAttentionStandingsBySessionKey',
+                buildSessionOrganizationSessionKey(params.serverId, entry.sessionId),
+                SetSessionAttentionStandingResponseSchema.parse(entry.result).standing,
+            );
+            if (params.standing === false) markSessionAttentionSettled({ serverId: params.serverId, sessionId: entry.sessionId });
+        },
+    });
 }
 
 async function sessionSetAttentionIntentWithServerScope(
@@ -73,10 +63,11 @@ async function sessionSetAttentionIntentWithServerScope(
     const requestedServerId = typeof opts?.serverId === 'string' ? opts.serverId.trim() : '';
     const serverId = requestedServerId || resolvePreferredServerIdForSessionId(sessionId) || '';
     try {
-        const result = await executeAttentionAction('session.attention.set', { sessionId, ...intent }, {
+        const result = await executeAttentionAction('session.attention.set', { sessionIds: [sessionId], ...intent }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
         });
         requireActionSuccess(result);
+        requireSingleSessionOrganizationResult(SessionOrganizationBatchResponseV1Schema.parse(result.result));
         return { success: true };
     } catch (error) {
         return { success: false, message: error instanceof Error ? error.message : 'Unknown error',
@@ -94,10 +85,8 @@ export type SessionSetAttentionStandingResult = Readonly<{
 /**
  * The single-session entrypoint used by the shared session actions.
  *
- * Callers that already hold an organization mutation scope (bulk selection, settings screens) call
- * `setSessionAttentionStanding` directly; a menu item only knows the session and maybe its server,
- * so this resolves the scope through the one owner of organization credentials and still writes
- * through that same path.
+ * A menu item only knows the session and maybe its server, so this sends a one-Session batch through
+ * the Action and maps its single result back to the session menu's own refusal.
  */
 export async function sessionSetAttentionStandingWithServerScope(
     sessionId: string,
@@ -109,17 +98,17 @@ export async function sessionSetAttentionStandingWithServerScope(
 
 /**
  * The UI host port for `session.attention.set` (ORC R-10): the same optimistic writer the session
- * menus use, resolved to the exact Home, returning the route's `{ standing }` payload so the
- * Action executor projects it. A missing scope is the Action's `unavailable`, never a local write.
+ * menus use, resolved to the exact Home, returning the batch's per-Session results so the Action
+ * executor projects them. A missing scope is the Action's `unavailable`, never a local write.
  */
 export async function executeSessionAttentionSetAction(params: Readonly<{
-    sessionId: string;
+    sessionIds: readonly string[];
     serverId?: string | null;
     request: SetSessionAttentionStandingRequest;
-}>): Promise<SetSessionAttentionStandingResponse | Readonly<{ ok: false; errorCode: string; error: string }>> {
+}>): Promise<SessionOrganizationBatchResponseV1 | Readonly<{ ok: false; errorCode: string; error: string }>> {
     const requestedServerId = typeof params.serverId === 'string' ? params.serverId.trim() : '';
-    const serverId = requestedServerId || resolvePreferredServerIdForSessionId(params.sessionId) || '';
+    const serverId = requestedServerId || resolvePreferredServerIdForSessionId(params.sessionIds[0]!) || '';
     const resolved = await resolveSessionOrganizationMutationScope(serverId);
     if (!resolved.ok) return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
-    return await setSessionAttentionStanding({ ...resolved.scope, sessionId: params.sessionId, ...params.request });
+    return await setSessionAttentionStandings({ ...resolved.scope, sessionIds: params.sessionIds, ...params.request });
 }

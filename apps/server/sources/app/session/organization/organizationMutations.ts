@@ -7,6 +7,7 @@ import { type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdat
 import { SESSION_ATTENTION_CHANGED, type SetSessionAttentionStandingRequest } from '@happier-dev/protocol/sessions/organization/standings';
 import { SESSION_ORGANIZATION_MAX_SESSION_APPEARANCES } from '@happier-dev/protocol/sessions/organization/constants';
 import type { SetSessionAppearanceRequest, SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
+import type { SessionOrganizationBatchRequestV1, SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import type { Prisma } from "@prisma/client";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
@@ -45,7 +46,8 @@ import {
 } from "./organizationOrdering";
 import { validateSessionOrganizationSessionOrderItems } from "./organizationOrderValidation";
 import { createVisibleUnarchivedOrganizationSessionWhere } from "./sessionVisibility";
-import type { SessionOrganizationTx } from "./types";
+import type { SessionOrganizationPinRecord, SessionOrganizationTx } from "./types";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
 type ImportLegacySessionOrganizationErrorCode =
@@ -91,34 +93,61 @@ function appendGroupedImportOrderEntry(
     });
 }
 
+/**
+ * Session ids are bound beside the access predicate (plus Prisma's LIMIT/OFFSET pair), whose
+ * own bindings grow with the viewer's Team and grant facts. Reserve them below the portable
+ * SQL boundary. Fixed reserves elsewhere in this file count those two paging bindings too:
+ * SQLite refused a 998-id `findMany` with one fixed filter at the 999-binding limit.
+ */
+const SESSION_ACCESS_PREDICATE_RESERVED_BINDINGS = 99;
+
+/** The listed Sessions this viewer can read, in one set read per portable chunk. */
+async function readAccessibleOrganizationSessionIdsInTx(tx: SessionOrganizationTx, params: Readonly<{
+    accountId: string;
+    sessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlySet<string>> {
+    const accessWhere = await buildSessionAccessWhere({ tx, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication });
+    const accessible = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: params.sessionIds, bindingsPerValue: 1, fixedBindings: SESSION_ACCESS_PREDICATE_RESERVED_BINDINGS })) {
+        const rows = await tx.session.findMany({ where: { AND: [{ id: { in: [...chunk] } }, accessWhere] }, select: { id: true } });
+        for (const row of rows) accessible.add(row.id);
+    }
+    return accessible;
+}
+
+/** The listed visible, unarchived Sessions with the agent-state version a standing CAS compares. */
+async function readVisibleUnarchivedOrganizationSessionsInTx(tx: SessionOrganizationTx, params: Readonly<{
+    accountId: string;
+    sessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
+    /** The caller's already-resolved visible relation, when it reads that relation again in this transaction. */
+    visibleSessionWhere?: Prisma.SessionWhereInput;
+}>): Promise<ReadonlyMap<string, Readonly<{ agentStateVersion: number }>>> {
+    const visibleWhere = params.visibleSessionWhere ?? await createVisibleUnarchivedOrganizationSessionWhere(tx, params.accountId, params.authentication);
+    const visible = new Map<string, Readonly<{ agentStateVersion: number }>>();
+    for (const chunk of portableQueryChunks({ values: params.sessionIds, bindingsPerValue: 1, fixedBindings: SESSION_ACCESS_PREDICATE_RESERVED_BINDINGS })) {
+        const rows = await tx.session.findMany({ where: { AND: [{ id: { in: [...chunk] } }, visibleWhere] }, select: { id: true, agentStateVersion: true } });
+        for (const row of rows) visible.set(row.id, { agentStateVersion: row.agentStateVersion });
+    }
+    return visible;
+}
+
 async function canAccessSyncedSessionForOrganizationInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
     sessionId: string;
     authentication: SessionAccessAuthentication;
 }>): Promise<boolean> {
-    const row = await tx.session.findFirst({
-        where: {
-            AND: [{ id: params.sessionId }, await buildSessionAccessWhere({ tx, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication })],
-        },
-        select: { id: true },
-    });
-    return Boolean(row);
+    return (await readAccessibleOrganizationSessionIdsInTx(tx, { ...params, sessionIds: [params.sessionId] })).has(params.sessionId);
 }
 
 async function readVisibleUnarchivedSessionForOrganizationInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
     sessionId: string;
     authentication: SessionAccessAuthentication;
-    /** The caller's already-resolved visible relation, when it reads that relation again in this transaction. */
     visibleSessionWhere?: Prisma.SessionWhereInput;
 }>) {
-    return await tx.session.findFirst({
-        where: {
-            id: params.sessionId,
-            ...(params.visibleSessionWhere ?? await createVisibleUnarchivedOrganizationSessionWhere(tx, params.accountId, params.authentication)),
-        },
-        select: { agentStateVersion: true },
-    });
+    return (await readVisibleUnarchivedOrganizationSessionsInTx(tx, { ...params, sessionIds: [params.sessionId] })).get(params.sessionId) ?? null;
 }
 
 export async function validateSessionOrganizationDisplayEnvelopesForAccount(params: Readonly<{
@@ -180,12 +209,12 @@ export async function importLegacySessionOrganization(params: Readonly<{
                 });
                 if (!visible) continue;
 
-                const result = await setSessionPinInTx(tx, {
+                const result = (await setSessionPinsInTx(tx, {
                     accountId: params.accountId,
-                    sessionId: pin.sessionId,
+                    sessionIds: [pin.sessionId],
                     request: { pinned: true, sortKey: pin.sortKey ?? null },
                     authentication: params.authentication,
-                });
+                }))[0]!;
                 if ("error" in result) {
                     failSessionOrganizationImport(result.error === "session-pin-limit-exceeded"
                         ? result.error
@@ -229,12 +258,12 @@ export async function importLegacySessionOrganization(params: Readonly<{
                     authentication: params.authentication,
                 });
                 if (!visible) continue;
-                const result = await setSessionTagAssignmentsInTx(tx, {
+                const result = (await setSessionTagAssignmentsForSessionsInTx(tx, {
                     accountId: params.accountId,
-                    sessionId: assignment.sessionId,
+                    sessionIds: [assignment.sessionId],
                     request: { tagIds: assignment.tagIds },
                     authentication: params.authentication,
-                });
+                }))[0]!;
                 if ("error" in result) {
                     failSessionOrganizationImport("invalid-session-organization-import");
                 }
@@ -297,86 +326,106 @@ export async function importLegacySessionOrganization(params: Readonly<{
     }
 }
 
-/** Change only the requested personal membership, retaining shared pin identity and order. */
-export async function setSessionPinInTx(tx: SessionOrganizationTx, params: Readonly<{
+type SetSessionPinResult = Readonly<{ pin: ReturnType<typeof mapSessionOrganizationPin> | null }>
+    | { error: "session-pin-limit-exceeded"; limit: number }
+    | { error: "session-not-found" };
+
+const SESSION_PIN_SELECT = { sessionId: true, sortKey: true, pinnedAt: true, listPinned: true, railPinned: true } as const;
+
+async function readSessionPinsInTx(tx: SessionOrganizationTx, accountId: string, sessionIds: readonly string[]) {
+    const pins = new Map<string, SessionOrganizationPinRecord>();
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.sessionPin.findMany({ where: { accountId, sessionId: { in: [...chunk] } }, select: SESSION_PIN_SELECT });
+        for (const row of rows) pins.set(row.sessionId, row);
+    }
+    return pins;
+}
+
+/**
+ * Change only the requested personal membership of each listed Session, retaining shared pin
+ * identity and order. Every Session gets its own result, in request order; a refused Session
+ * never fails its siblings. One publication names every Session whose membership changed.
+ */
+export async function setSessionPinsInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    sessionId: string;
+    sessionIds: readonly string[];
     request: SetSessionPinRequest;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ pin: ReturnType<typeof mapSessionOrganizationPin> | null }> | { error: "session-pin-limit-exceeded"; limit: number } | { error: "session-not-found" }> {
+}>): Promise<SetSessionPinResult[]> {
     await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
     const surface = params.request.surface ?? "list";
+    const flag = surface === "rail" ? "railPinned" : "listPinned";
     const membership = surface === "rail" ? { railPinned: params.request.pinned } : { listPinned: params.request.pinned };
-    const select = { sessionId: true, sortKey: true, pinnedAt: true, listPinned: true, railPinned: true } as const;
+    const inChunks = async (ids: readonly string[], write: (chunk: string[]) => Promise<unknown>) => {
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) await write([...chunk]);
+    };
     if (!params.request.pinned) {
-        if (!await canAccessSyncedSessionForOrganizationInTx(tx, params)) return { error: "session-not-found" };
-        // Update only this membership. The row write keeps a concurrent other-surface
-        // change intact, and clearing a missing row must never recreate a saved choice.
-        const updated = await tx.sessionPin.updateMany({
-            where: { accountId: params.accountId, sessionId: params.sessionId,
-                ...(surface === "rail" ? { railPinned: true } : { listPinned: true }) },
-            data: membership,
-        });
-        const retained = await tx.sessionPin.findUnique({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-            select,
-        });
-        if (retained && !retained.listPinned && !retained.railPinned) {
-            await tx.sessionPin.deleteMany({
-                where: { accountId: params.accountId, sessionId: params.sessionId, listPinned: false, railPinned: false },
-            });
+        const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
+        const before = await readSessionPinsInTx(tx, params.accountId, params.sessionIds.filter(id => accessible.has(id)));
+        // Update only this membership. The row write keeps the other surface intact, and
+        // clearing a missing row must never recreate a saved choice.
+        const cleared = [...before.values()].filter(row => row[flag]).map(row => row.sessionId);
+        await inChunks(cleared, chunk => tx.sessionPin.updateMany({
+            where: { accountId: params.accountId, sessionId: { in: chunk }, [flag]: true }, data: membership }));
+        await inChunks(cleared, chunk => tx.sessionPin.deleteMany({
+            where: { accountId: params.accountId, sessionId: { in: chunk }, listPinned: false, railPinned: false } }));
+        const retained = cleared.length > 0 ? await readSessionPinsInTx(tx, params.accountId, cleared) : new Map<string, SessionOrganizationPinRecord>();
+        const clearedIds = new Set(cleared);
+        if (cleared.length > 0) {
+            await markSessionOrganizationChanged(tx, { accountId: params.accountId, scope: "pins", sessionIds: cleared });
         }
-        if (updated.count === 0) {
-            return { pin: retained && (retained.listPinned || retained.railPinned) ? mapSessionOrganizationPin(retained) : null };
-        }
-        await markSessionOrganizationChanged(tx, {
-            accountId: params.accountId,
-            scope: "pins",
-            sessionIds: [params.sessionId],
+        return params.sessionIds.map((sessionId): SetSessionPinResult => {
+            if (!accessible.has(sessionId)) return { error: "session-not-found" };
+            const row = clearedIds.has(sessionId) ? retained.get(sessionId) : before.get(sessionId);
+            return { pin: row && (row.listPinned || row.railPinned) ? mapSessionOrganizationPin(row) : null };
         });
-        return { pin: retained && (retained.listPinned || retained.railPinned) ? mapSessionOrganizationPin(retained) : null };
     }
 
     const visibleSessionWhere = await createVisibleUnarchivedOrganizationSessionWhere(tx, params.accountId, params.authentication);
-    const visible = await readVisibleUnarchivedSessionForOrganizationInTx(tx, { ...params, visibleSessionWhere });
-    if (!visible) return { error: "session-not-found" };
-
-    const existingPin = await tx.sessionPin.findUnique({
-        where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-        select,
-    });
-    if (existingPin?.[surface === "rail" ? "railPinned" : "listPinned"]) {
-        return { pin: mapSessionOrganizationPin(existingPin) };
+    const visible = await readVisibleUnarchivedOrganizationSessionsInTx(tx, { ...params, visibleSessionWhere });
+    const existing = await readSessionPinsInTx(tx, params.accountId, params.sessionIds.filter(id => visible.has(id)));
+    let pinBudget: Readonly<{ pinnedCount: number; limit: number }> | undefined;
+    const created: string[] = [];
+    const updated: string[] = [];
+    const outcomes = new Map<string, SetSessionPinResult>();
+    for (const sessionId of params.sessionIds) {
+        const row = existing.get(sessionId);
+        if (!visible.has(sessionId)) outcomes.set(sessionId, { error: "session-not-found" });
+        else if (row?.[flag]) outcomes.set(sessionId, { pin: mapSessionOrganizationPin(row) });
+        else if (row) updated.push(sessionId);
+        else {
+            // The limit counts current visible pins plus the pins this request already added.
+            if (!pinBudget) {
+                const [pinnedCount, limit] = await Promise.all([
+                    countAccountPinsInTx(tx, params.accountId, params.authentication, visibleSessionWhere),
+                    readSessionPinLimitInTx(tx, params.accountId),
+                ]);
+                pinBudget = { pinnedCount, limit };
+            }
+            const budget: Readonly<{ pinnedCount: number; limit: number }> = pinBudget;
+            if (budget.pinnedCount + created.length >= budget.limit) {
+                outcomes.set(sessionId, { error: "session-pin-limit-exceeded", limit: budget.limit });
+            } else created.push(sessionId);
+        }
     }
 
-    if (!existingPin) {
-        const [pinnedCount, limit] = await Promise.all([
-            countAccountPinsInTx(tx, params.accountId, params.authentication, visibleSessionWhere),
-            readSessionPinLimitInTx(tx, params.accountId),
-        ]);
-        if (pinnedCount >= limit) return { error: "session-pin-limit-exceeded", limit };
-    }
-
-    const pin = await tx.sessionPin.upsert({
-        where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-        create: {
+    for (const chunk of portableQueryChunks({ values: created, bindingsPerValue: 9 })) {
+        await tx.sessionPin.createMany({ data: chunk.map(sessionId => ({
             accountId: params.accountId,
-            sessionId: params.sessionId,
+            sessionId,
             sortKey: params.request.sortKey ?? null,
             listPinned: surface === "list",
             railPinned: surface === "rail",
-        },
-        update: membership,
-        select,
-    });
-
-    await markSessionOrganizationChanged(tx, {
-        accountId: params.accountId,
-        scope: "pins",
-        sessionIds: [params.sessionId],
-    });
-
-    return { pin: mapSessionOrganizationPin(pin) };
+        })) });
+    }
+    await inChunks(updated, chunk => tx.sessionPin.updateMany({ where: { accountId: params.accountId, sessionId: { in: chunk } }, data: membership }));
+    const written = [...created, ...updated];
+    if (written.length > 0) {
+        const pins = await readSessionPinsInTx(tx, params.accountId, written);
+        for (const sessionId of written) outcomes.set(sessionId, { pin: mapSessionOrganizationPin(pins.get(sessionId)!) });
+        await markSessionOrganizationChanged(tx, { accountId: params.accountId, scope: "pins", sessionIds: written });
+    }
+    return params.sessionIds.map(sessionId => outcomes.get(sessionId)!);
 }
 
 export async function setSessionPin(params: Readonly<{
@@ -384,8 +433,10 @@ export async function setSessionPin(params: Readonly<{
     sessionId: string;
     request: SetSessionPinRequest;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ pin: ReturnType<typeof mapSessionOrganizationPin> | null }> | { error: "session-pin-limit-exceeded"; limit: number } | { error: "session-not-found" }> {
-    return await inTx(async (tx) => await setSessionPinInTx(tx, params), { isolationLevel: "ReadCommitted" });
+}>): Promise<SetSessionPinResult> {
+    const [result] = await inTx(async (tx) => await setSessionPinsInTx(tx, { ...params, sessionIds: [params.sessionId] }),
+        { isolationLevel: "ReadCommitted" });
+    return result!;
 }
 
 async function markSessionAttentionStandingChangedInTx(tx: SessionOrganizationTx, params: Readonly<{
@@ -404,7 +455,8 @@ type SetSessionAttentionStandingResult = Readonly<{ standing: ReturnType<typeof 
     | { error: "session-not-found" | typeof SESSION_ATTENTION_CHANGED };
 
 /**
- * Writes the account-scoped attention standing override for one session.
+ * Writes the account-scoped attention standing override for each listed Session, each with its
+ * own result in request order; one Session's refusal never fails its siblings.
  *
  * Standing and reminder are independent mutations on one record. Scheduling snapshots the exact
  * prior standing override inside the row; removing the reminder restores it (or removes a
@@ -413,30 +465,54 @@ type SetSessionAttentionStandingResult = Readonly<{ standing: ReturnType<typeof 
  * Only a genuine change marks the organization scope and schedules the Account badge refresh.
  * Re-asserting the standing already stored, or clearing one that was never declared, returns the
  * current record without a write, so a repeated menu tap costs no checkpoint bump and no badge
- * push. The refresh itself is `afterTx`-scheduled, so a rolled-back enclosing transaction never
- * emits one.
+ * push. The Sessions that did change share one publication and one badge refresh. The refresh
+ * itself is `afterTx`-scheduled, so a rolled-back enclosing transaction never emits one.
  */
-export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx, params: Readonly<{
+export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx, params: Readonly<{
+    accountId: string;
+    sessionIds: readonly string[];
+    request: SetSessionAttentionStandingRequest;
+    authentication: SessionAccessAuthentication;
+}>): Promise<SetSessionAttentionStandingResult[]> {
+    // Reminder read-state publication needs the full Session audience at entry.
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionIds);
+    // The request is shared, so every Session takes the same branch and needs the same set read.
+    const clears = params.request.standing === null || params.request.remindAt === null;
+    const accessible = clears ? await readAccessibleOrganizationSessionIdsInTx(tx, params) : undefined;
+    const visible = clears ? undefined : await readVisibleUnarchivedOrganizationSessionsInTx(tx, params);
+    const changed: string[] = [];
+    const results: SetSessionAttentionStandingResult[] = [];
+    for (const sessionId of params.sessionIds) {
+        const outcome = await applySessionAttentionStandingInTx(tx, { ...params, sessionId,
+            accessible: accessible?.has(sessionId) ?? false, visible: visible?.get(sessionId) });
+        if (outcome.changed) changed.push(sessionId);
+        results.push(outcome.result);
+    }
+    if (changed.length > 0) {
+        await markSessionAttentionStandingChangedInTx(tx, { accountId: params.accountId, scope: "attentionStandings", sessionIds: changed });
+    }
+    return results;
+}
+
+/** One Session's standing write under the caller's admission and set reads; the caller publishes. */
+async function applySessionAttentionStandingInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
     sessionId: string;
     request: SetSessionAttentionStandingRequest;
     authentication: SessionAccessAuthentication;
-}>): Promise<SetSessionAttentionStandingResult> {
-    // Reminder read-state publication needs the full Session audience at entry.
-    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionId);
-    if ((params.request.standing === null || params.request.remindAt === null)
-        && !await canAccessSyncedSessionForOrganizationInTx(tx, params)) return { error: "session-not-found" };
+    accessible: boolean;
+    visible: Readonly<{ agentStateVersion: number }> | undefined;
+}>): Promise<Readonly<{ result: SetSessionAttentionStandingResult; changed: boolean }>> {
+    const unchanged = (result: SetSessionAttentionStandingResult) => ({ result, changed: false });
+    const written = (result: SetSessionAttentionStandingResult) => ({ result, changed: true });
+    if ((params.request.standing === null || params.request.remindAt === null) && !params.accessible) {
+        return unchanged({ error: "session-not-found" });
+    }
     if (params.request.standing === null) {
         const deleted = await tx.sessionAttentionStanding.deleteMany({
             where: { accountId: params.accountId, sessionId: params.sessionId },
         });
-        if (deleted.count === 0) return { standing: null };
-        await markSessionAttentionStandingChangedInTx(tx, {
-            accountId: params.accountId,
-            scope: "attentionStandings",
-            sessionIds: [params.sessionId],
-        });
-        return { standing: null };
+        return deleted.count === 0 ? unchanged({ standing: null }) : written({ standing: null });
     }
 
     if (params.request.remindAt === null) {
@@ -445,21 +521,16 @@ export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx,
             select: { sessionId: true, standing: true, remindAt: true, standingBeforeReminder: true, updatedAt: true },
         });
         if (!existingReminder) {
-            return { standing: null };
+            return unchanged({ standing: null });
         }
         if (!existingReminder.remindAt) {
-            return { standing: mapSessionAttentionStanding(existingReminder) };
+            return unchanged({ standing: mapSessionAttentionStanding(existingReminder) });
         }
         if (existingReminder.standingBeforeReminder === null) {
             await tx.sessionAttentionStanding.deleteMany({
                 where: { accountId: params.accountId, sessionId: params.sessionId },
             });
-            await markSessionAttentionStandingChangedInTx(tx, {
-                accountId: params.accountId,
-                scope: "attentionStandings",
-                sessionIds: [params.sessionId],
-            });
-            return { standing: null };
+            return written({ standing: null });
         }
 
         const restoredStanding = await tx.sessionAttentionStanding.update({
@@ -471,25 +542,15 @@ export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx,
             },
             select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
         });
-        await markSessionAttentionStandingChangedInTx(tx, {
-            accountId: params.accountId,
-            scope: "attentionStandings",
-            sessionIds: [params.sessionId],
-        });
-        return { standing: mapSessionAttentionStanding(restoredStanding) };
+        return written({ standing: mapSessionAttentionStanding(restoredStanding) });
     }
 
-    const visible = await readVisibleUnarchivedSessionForOrganizationInTx(tx, {
-        accountId: params.accountId,
-        sessionId: params.sessionId,
-        authentication: params.authentication,
-    });
-    if (!visible) {
-        return { error: "session-not-found" };
+    if (!params.visible) {
+        return unchanged({ error: "session-not-found" });
     }
     if (params.request.expectedAgentStateVersion !== undefined
-        && visible.agentStateVersion !== params.request.expectedAgentStateVersion) {
-        return { error: SESSION_ATTENTION_CHANGED };
+        && params.visible.agentStateVersion !== params.request.expectedAgentStateVersion) {
+        return unchanged({ error: SESSION_ATTENTION_CHANGED });
     }
 
     const existingStanding = await tx.sessionAttentionStanding.findUnique({
@@ -501,7 +562,7 @@ export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx,
         && existingStanding?.remindAt === null
         && existingStanding.standing === params.request.standing
     ) {
-        return { standing: mapSessionAttentionStanding(existingStanding) };
+        return unchanged({ standing: mapSessionAttentionStanding(existingStanding) });
     }
     if (typeof params.request.remindAt === "number") {
         // The read-state owner, rather than cursor-row existence, decides whether
@@ -515,7 +576,7 @@ export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx,
             authentication: params.authentication,
         });
         if (!read.ok && read.error !== "session-not-tracked") {
-            return { error: "session-not-found" };
+            return unchanged({ error: "session-not-found" });
         }
     }
 
@@ -554,13 +615,17 @@ export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx,
             select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
         });
 
-    await markSessionAttentionStandingChangedInTx(tx, {
-        accountId: params.accountId,
-        scope: "attentionStandings",
-        sessionIds: [params.sessionId],
-    });
+    return written({ standing: mapSessionAttentionStanding(standing) });
+}
 
-    return { standing: mapSessionAttentionStanding(standing) };
+export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx, params: Readonly<{
+    accountId: string;
+    sessionId: string;
+    request: SetSessionAttentionStandingRequest;
+    authentication: SessionAccessAuthentication;
+}>): Promise<SetSessionAttentionStandingResult> {
+    const [result] = await setSessionAttentionStandingsInTx(tx, { ...params, sessionIds: [params.sessionId] });
+    return result!;
 }
 
 export async function setSessionAttentionStanding(params: Readonly<{
@@ -828,61 +893,58 @@ export async function deleteSessionOrganizationFolder(params: Readonly<{
     }, { isolationLevel: "ReadCommitted" });
 }
 
-export async function setSessionFolderAssignmentInTx(tx: SessionOrganizationTx, params: Readonly<{
+type SetSessionFolderAssignmentResult = Readonly<{ sessionId: string; folderId: string | null }>
+    | { error: "invalid-folder" | "session-not-found" };
+
+/** Place each listed Session in one active folder (or none), each with its own result in request order. */
+export async function setSessionFolderAssignmentsInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    sessionId: string;
+    sessionIds: readonly string[];
     folderId: string | null;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ sessionId: string; folderId: string | null }> | { error: "invalid-folder" | "session-not-found" }> {
-    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionId);
-    if (!await canAccessSyncedSessionForOrganizationInTx(tx, params)) return { error: "session-not-found" };
-    if (params.folderId !== null) {
-        const targetFolder = await findActiveSessionOrganizationFoldersById({
-            tx,
-            accountId: params.accountId,
-            folderIds: [params.folderId],
-        });
-        if (targetFolder.length !== 1) {
-            return { error: "invalid-folder" };
-        }
-    }
+}>): Promise<SetSessionFolderAssignmentResult[]> {
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionIds);
+    const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
+    const folderValid = params.folderId === null || (await findActiveSessionOrganizationFoldersById({
+        tx,
+        accountId: params.accountId,
+        folderIds: [params.folderId],
+    })).length === 1;
+    const assigned = folderValid ? params.sessionIds.filter(id => accessible.has(id)) : [];
+    const chunks = (values: readonly string[]) => portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings: 4 });
 
     if (params.folderId === null) {
-        await tx.sessionFolderAssignment.deleteMany({
-            where: {
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-            },
-        });
-    } else {
-        await tx.sessionFolderAssignment.upsert({
-            where: {
-                accountId_sessionId: {
-                    accountId: params.accountId,
-                    sessionId: params.sessionId,
-                },
-            },
-            create: {
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-                folderId: params.folderId,
-            },
-            update: {
-                folderId: params.folderId,
-            },
-        });
+        for (const chunk of chunks(assigned)) {
+            await tx.sessionFolderAssignment.deleteMany({ where: { accountId: params.accountId, sessionId: { in: [...chunk] } } });
+        }
+    } else if (assigned.length > 0) {
+        const existing = new Set<string>();
+        for (const chunk of chunks(assigned)) {
+            const rows = await tx.sessionFolderAssignment.findMany({
+                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true } });
+            for (const row of rows) existing.add(row.sessionId);
+        }
+        for (const chunk of chunks(assigned.filter(id => existing.has(id)))) {
+            await tx.sessionFolderAssignment.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, data: { folderId: params.folderId } });
+        }
+        for (const chunk of portableQueryChunks({ values: assigned.filter(id => !existing.has(id)), bindingsPerValue: 6 })) {
+            await tx.sessionFolderAssignment.createMany({ data: chunk.map(sessionId => ({
+                accountId: params.accountId, sessionId, folderId: params.folderId! })) });
+        }
     }
 
     await markSessionFolderAssignmentChanged(tx, {
         accountId: params.accountId,
-        sessionId: params.sessionId,
+        sessionIds: assigned,
         folderId: params.folderId,
     });
 
-    return {
-        sessionId: params.sessionId,
-        folderId: params.folderId,
-    };
+    return params.sessionIds.map((sessionId): SetSessionFolderAssignmentResult => {
+        if (!accessible.has(sessionId)) return { error: "session-not-found" };
+        if (!folderValid) return { error: "invalid-folder" };
+        return { sessionId, folderId: params.folderId };
+    });
 }
 
 export async function setSessionFolderAssignment(params: Readonly<{
@@ -890,42 +952,85 @@ export async function setSessionFolderAssignment(params: Readonly<{
     sessionId: string;
     folderId: string | null;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ sessionId: string; folderId: string | null }> | { error: "invalid-folder" | "session-not-found" }> {
-    return await inTx(async (tx) =>
-        await setSessionFolderAssignmentInTx(tx, params),
+}>): Promise<SetSessionFolderAssignmentResult> {
+    const [result] = await inTx(async (tx) =>
+        await setSessionFolderAssignmentsInTx(tx, { ...params, sessionIds: [params.sessionId] }),
         { isolationLevel: "ReadCommitted" });
+    return result!;
 }
 
-/** Move a readable saved Workflow in the viewer's existing Account folder hierarchy. */
-export async function setWorkflowFolderAssignment(params: Readonly<{
+type SetWorkflowFolderAssignmentResult = Readonly<{ entityKind: 'workflow'; entityId: string; folderId: string | null; previousFolderId: string | null }>
+    | Readonly<{ error: 'workflow-not-found' | 'invalid-folder' }>;
+
+/**
+ * Move each listed readable saved Workflow in the viewer's existing Account folder hierarchy.
+ * Each Workflow keeps its own change row, so a later Session-only edit never replaces it.
+ */
+export async function setWorkflowFolderAssignmentsInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    entityId: string;
+    entityIds: readonly string[];
     folderId: string | null;
-}>) {
-    return await inTx(async tx => {
-        await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
-        const workflow = await tx.artifact.findFirst({
-            where: { id: params.entityId, kind: { in: getArtifactTeamResourceStoredKindsV1().workflows } },
+}>): Promise<SetWorkflowFolderAssignmentResult[]> {
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
+    const folderValid = params.folderId === null || (await findActiveSessionOrganizationFoldersById({
+        tx, accountId: params.accountId, folderIds: [params.folderId],
+    })).length === 1;
+    const workflows = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: params.entityIds, bindingsPerValue: 1,
+        fixedBindings: getArtifactTeamResourceStoredKindsV1().workflows.length + 2 })) {
+        const rows = await tx.artifact.findMany({
+            where: { id: { in: [...chunk] }, kind: { in: getArtifactTeamResourceStoredKindsV1().workflows } },
             select: { id: true },
         });
-        if (!workflow || !await resolveArtifactAccessInTx(tx, { actorAccountId: params.accountId, artifactId: workflow.id })) {
-            return { error: 'workflow-not-found' } as const;
+        for (const row of rows) workflows.add(row.id);
+    }
+    const results: SetWorkflowFolderAssignmentResult[] = [];
+    for (const entityId of params.entityIds) {
+        if (!workflows.has(entityId) || !await resolveArtifactAccessInTx(tx, { actorAccountId: params.accountId, artifactId: entityId })) {
+            results.push({ error: 'workflow-not-found' });
+            continue;
         }
-        if (params.folderId !== null && (await findActiveSessionOrganizationFoldersById({
-            tx, accountId: params.accountId, folderIds: [params.folderId],
-        })).length !== 1) return { error: 'invalid-folder' } as const;
-
-        const key = { accountId: params.accountId, entityKind: 'workflow', entityId: params.entityId };
+        if (!folderValid) {
+            results.push({ error: 'invalid-folder' });
+            continue;
+        }
+        const key = { accountId: params.accountId, entityKind: 'workflow', entityId };
         const where = { accountId_entityKind_entityId: key };
         const previousFolderId = (await tx.organizationFolderAssignment.findUnique({ where, select: { folderId: true } }))?.folderId ?? null;
         if (previousFolderId !== params.folderId) {
             if (params.folderId === null) await tx.organizationFolderAssignment.delete({ where });
             else await tx.organizationFolderAssignment.upsert({ where, create: { ...key, folderId: params.folderId },
                 update: { folderId: params.folderId } });
-            await markSessionOrganizationChanged(tx, { accountId: params.accountId, scope: 'folderAssignments', resourceIds: [params.entityId] });
+            await markSessionOrganizationChanged(tx, { accountId: params.accountId, scope: 'folderAssignments', resourceIds: [entityId] });
         }
-        return { entityKind: 'workflow', entityId: params.entityId, folderId: params.folderId, previousFolderId } as const;
-    }, { isolationLevel: 'ReadCommitted' });
+        results.push({ entityKind: 'workflow', entityId, folderId: params.folderId, previousFolderId });
+    }
+    return results;
+}
+
+/** Move one readable saved Workflow in the viewer's existing Account folder hierarchy. */
+export async function setWorkflowFolderAssignment(params: Readonly<{
+    accountId: string;
+    entityId: string;
+    folderId: string | null;
+}>): Promise<SetWorkflowFolderAssignmentResult> {
+    const [result] = await inTx(async tx => await setWorkflowFolderAssignmentsInTx(tx, { ...params, entityIds: [params.entityId] }),
+        { isolationLevel: 'ReadCommitted' });
+    return result!;
+}
+
+/** The named tags that are this Account's and not archived. */
+async function readActiveSessionOrganizationTagIdsInTx(tx: SessionOrganizationTx, params: Readonly<{
+    accountId: string;
+    tagIds: readonly string[];
+}>): Promise<ReadonlySet<string>> {
+    const active = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: [...new Set(params.tagIds)], bindingsPerValue: 1, fixedBindings: 4 })) {
+        const rows = await tx.sessionOrganizationTag.findMany({
+            where: { accountId: params.accountId, id: { in: [...chunk] }, archivedAt: null }, select: { id: true } });
+        for (const row of rows) active.add(row.id);
+    }
+    return active;
 }
 
 async function validateSessionOrganizationTagIdsInTx(tx: SessionOrganizationTx, params: Readonly<{
@@ -933,13 +1038,8 @@ async function validateSessionOrganizationTagIdsInTx(tx: SessionOrganizationTx, 
     tagIds: readonly string[];
 }>): Promise<string[] | null> {
     const uniqueTagIds = Array.from(new Set(params.tagIds));
-    const existingTags = uniqueTagIds.length > 0
-        ? await tx.sessionOrganizationTag.findMany({
-            where: { accountId: params.accountId, id: { in: uniqueTagIds }, archivedAt: null },
-            select: { id: true },
-        })
-        : [];
-    return existingTags.length === uniqueTagIds.length ? uniqueTagIds : null;
+    const active = uniqueTagIds.length > 0 ? await readActiveSessionOrganizationTagIdsInTx(tx, params) : new Set<string>();
+    return uniqueTagIds.every(tagId => active.has(tagId)) ? uniqueTagIds : null;
 }
 
 /**
@@ -978,7 +1078,7 @@ export async function applySessionCreationPlacementInTx(tx: SessionOrganizationT
         });
         await markSessionFolderAssignmentChanged(tx, {
             accountId: params.accountId,
-            sessionId: params.sessionId,
+            sessionIds: [params.sessionId],
             folderId: params.folderId,
         });
     }
@@ -1205,68 +1305,86 @@ export async function deleteSessionOrganizationTag(params: Readonly<{
     }, { isolationLevel: "ReadCommitted" });
 }
 
+type SetSessionTagAssignmentsResult = Readonly<{ sessionId: string; tagIds: string[] }> | { error: "invalid-session-tags" | "session-not-found" };
+
 export async function setSessionTagAssignments(params: Readonly<{
     accountId: string;
     sessionId: string;
     request: MutateSessionTagAssignmentsRequest;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ sessionId: string; tagIds: string[] }> | { error: "invalid-session-tags" | "session-not-found" }> {
-    return await inTx(async (tx) => await setSessionTagAssignmentsInTx(tx, params), { isolationLevel: "ReadCommitted" });
+}>): Promise<SetSessionTagAssignmentsResult> {
+    const [result] = await inTx(async (tx) => await setSessionTagAssignmentsForSessionsInTx(tx, { ...params, sessionIds: [params.sessionId] }),
+        { isolationLevel: "ReadCommitted" });
+    return result!;
 }
 
-export async function setSessionTagAssignmentsInTx(tx: SessionOrganizationTx, params: Readonly<{
+/**
+ * Replace or patch the tag set of each listed Session, each with its own result in request
+ * order. A patch applies to that Session's own current tags, so one Session's archived tag
+ * refuses only that Session. One publication names every rewritten Session.
+ */
+export async function setSessionTagAssignmentsForSessionsInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    sessionId: string;
+    sessionIds: readonly string[];
     request: MutateSessionTagAssignmentsRequest;
     authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ sessionId: string; tagIds: string[] }> | { error: "invalid-session-tags" | "session-not-found" }> {
+}>): Promise<SetSessionTagAssignmentsResult[]> {
     await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
-    if (!await canAccessSyncedSessionForOrganizationInTx(tx, params)) return { error: "session-not-found" };
+    const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
     const request = params.request;
+    const candidates = params.sessionIds.filter(id => accessible.has(id));
+    const chunks = (values: readonly string[]) => portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings: 3 });
     // The existing Account mutation admission serializes this read/modify/write with other tag writes.
-    const current = 'tagIds' in request ? [] : await tx.sessionTagAssignment.findMany({
-        where: { accountId: params.accountId, sessionId: params.sessionId }, select: { tagId: true },
-    });
-    const nextIds = 'tagIds' in request ? request.tagIds : [
-        ...current.map(row => row.tagId).filter(id => !request.removeTagIds.includes(id)), ...request.addTagIds,
-    ];
-    const valid = await validateSessionOrganizationTagIdsInTx(tx, {
-        accountId: params.accountId, tagIds: 'tagIds' in request ? nextIds : [...nextIds, ...request.removeTagIds],
-    });
-    if (!valid) {
-        return { error: "invalid-session-tags" };
+    const current = new Map<string, string[]>();
+    if (!('tagIds' in request)) {
+        for (const chunk of chunks(candidates)) {
+            const rows = await tx.sessionTagAssignment.findMany({
+                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true, tagId: true } });
+            for (const row of rows) current.set(row.sessionId, [...current.get(row.sessionId) ?? [], row.tagId]);
+        }
     }
-    const uniqueTagIds = [...new Set(nextIds)];
-
-    await tx.sessionTagAssignment.deleteMany({
-        where: { accountId: params.accountId, sessionId: params.sessionId },
+    const nextIdsFor = (sessionId: string) => 'tagIds' in request ? request.tagIds : [
+        ...(current.get(sessionId) ?? []).filter(id => !request.removeTagIds.includes(id)), ...request.addTagIds,
+    ];
+    const checkedIdsFor = (sessionId: string) => 'tagIds' in request ? nextIdsFor(sessionId) : [...nextIdsFor(sessionId), ...request.removeTagIds];
+    const activeTagIds = await readActiveSessionOrganizationTagIdsInTx(tx, {
+        accountId: params.accountId, tagIds: candidates.flatMap(checkedIdsFor),
     });
-    if (uniqueTagIds.length > 0) {
-        await tx.sessionTagAssignment.createMany({
-            data: uniqueTagIds.map((tagId) => ({
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-                tagId,
-            })),
+    const written = candidates.filter(sessionId => checkedIdsFor(sessionId).every(tagId => activeTagIds.has(tagId)));
+    const writtenTagIds = new Map(written.map(sessionId => [sessionId, [...new Set(nextIdsFor(sessionId))]] as const));
+
+    for (const chunk of chunks(written)) {
+        await tx.sessionTagAssignment.deleteMany({ where: { accountId: params.accountId, sessionId: { in: [...chunk] } } });
+    }
+    const rows = written.flatMap(sessionId => writtenTagIds.get(sessionId)!.map(tagId => ({ accountId: params.accountId, sessionId, tagId })));
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 5 })) {
+        await tx.sessionTagAssignment.createMany({ data: [...chunk] });
+    }
+    const assignments = new Map<string, string[]>();
+    for (const chunk of chunks(written)) {
+        const stored = await tx.sessionTagAssignment.findMany({
+            where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+            orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
+            select: { sessionId: true, tagId: true },
+        });
+        for (const row of stored) assignments.set(row.sessionId, [...assignments.get(row.sessionId) ?? [], row.tagId]);
+    }
+
+    if (written.length > 0) {
+        await markSessionOrganizationChanged(tx, {
+            accountId: params.accountId,
+            scope: "tagAssignments",
+            sessionIds: written,
+            tagIds: [...new Set([...writtenTagIds.values()].flat())],
         });
     }
-    const assignments = await tx.sessionTagAssignment.findMany({
-        where: { accountId: params.accountId, sessionId: params.sessionId },
-        orderBy: { tagId: "asc" },
-        select: { sessionId: true, tagId: true },
-    });
 
-    await markSessionOrganizationChanged(tx, {
-        accountId: params.accountId,
-        scope: "tagAssignments",
-        sessionIds: [params.sessionId],
-        tagIds: uniqueTagIds,
+    const writtenIds = new Set(written);
+    return params.sessionIds.map((sessionId): SetSessionTagAssignmentsResult => {
+        if (!accessible.has(sessionId)) return { error: "session-not-found" };
+        if (!writtenIds.has(sessionId)) return { error: "invalid-session-tags" };
+        return { sessionId, tagIds: assignments.get(sessionId) ?? [] };
     });
-
-    return {
-        sessionId: params.sessionId,
-        tagIds: assignments.map((assignment) => assignment.tagId),
-    };
 }
 
 export async function upsertSessionOrganizationLabelInTx(tx: SessionOrganizationTx, params: Readonly<{
@@ -1427,4 +1545,65 @@ export async function mutateResourceSpaceMembership(params: Readonly<{
         });
         return { changed: true };
     }, { isolationLevel: 'ReadCommitted' });
+}
+
+/**
+ * Sessions committed per transaction by `applySessionOrganizationBatch`.
+ *
+ * Measured 2026-12-07, one transaction (median of 3, fresh Account, SQL-bind chunking inside):
+ *   SQLite  pin 149: 33 ms   tags 149: 26 ms   pin 1,000: 205 ms   tags 1,000: 126 ms
+ *   PG17    pin 149: 59 ms   tags 149: 39 ms   pin 1,000: 237 ms   tags 1,000: 188 ms
+ * The cost is the time this chunk holds the Account organization admission (and, for standing
+ * and folder ops, the listed Sessions' cursor locks) against concurrent Session writers. A whole
+ * 1,000-Session selection, the pin ceiling (`SESSION_ORGANIZATION_MAX_PINNED_SESSIONS`), holds it
+ * for about a quarter second on both engines, comparable to one ordinary contended write and
+ * shorter than the writer queue 1,000 separate transactions would occupy. Splitting a selection
+ * instead publishes several hints that coalesce on one change row, so a selection up to this size
+ * commits whole; larger requests chunk at the same evidence-backed size. Re-measure if a
+ * per-entity op starts doing more than set reads plus one write per Session.
+ */
+export const SESSION_ORGANIZATION_BATCH_SESSIONS_PER_TRANSACTION = 1_000;
+
+type SessionOrganizationBatchResult = SessionOrganizationBatchResponseV1['results'][number];
+
+function toSessionOrganizationBatchResult(sessionId: string, outcome: object): SessionOrganizationBatchResult {
+    if (!('error' in outcome)) return { sessionId, ok: true, result: outcome as Extract<SessionOrganizationBatchResult, { ok: true }>['result'] };
+    const error = outcome.error;
+    if (error === 'session-pin-limit-exceeded' && 'limit' in outcome && typeof outcome.limit === 'number') {
+        return { sessionId, ok: false, error, limit: outcome.limit };
+    }
+    return { sessionId, ok: false, error: error === 'session-not-found' || error === 'workflow-not-found' || error === SESSION_ATTENTION_CHANGED
+        ? error : 'invalid-request' };
+}
+
+/**
+ * Apply one organization op to every listed Session (or Workflow, for a Workflow folder op).
+ * Each chunk commits in its own transaction through the op's single per-entity owner, which
+ * publishes once for the whole chunk. Results keep request order, and a refused entity never
+ * fails its siblings. A failed chunk leaves earlier chunks committed; every op is idempotent,
+ * so the caller retries the request.
+ */
+export async function applySessionOrganizationBatch(params: Readonly<{
+    accountId: string;
+    request: SessionOrganizationBatchRequestV1;
+    authentication: SessionAccessAuthentication;
+}>): Promise<SessionOrganizationBatchResult[]> {
+    const { op, sessionIds } = params.request;
+    const results: SessionOrganizationBatchResult[] = [];
+    for (let index = 0; index < sessionIds.length; index += SESSION_ORGANIZATION_BATCH_SESSIONS_PER_TRANSACTION) {
+        const chunk = sessionIds.slice(index, index + SESSION_ORGANIZATION_BATCH_SESSIONS_PER_TRANSACTION);
+        const outcomes: readonly object[] = await inTx(async (tx) => {
+            const entity = { accountId: params.accountId, sessionIds: chunk, authentication: params.authentication };
+            switch (op.kind) {
+                case 'pin': return await setSessionPinsInTx(tx, { ...entity, request: op.request });
+                case 'attentionStanding': return await setSessionAttentionStandingsInTx(tx, { ...entity, request: op.request });
+                case 'tags': return await setSessionTagAssignmentsForSessionsInTx(tx, { ...entity, request: op.request });
+                case 'folder': return op.request.entityKind === 'workflow'
+                    ? await setWorkflowFolderAssignmentsInTx(tx, { accountId: params.accountId, entityIds: chunk, folderId: op.request.folderId })
+                    : await setSessionFolderAssignmentsInTx(tx, { ...entity, folderId: op.request.folderId });
+            }
+        }, { isolationLevel: "ReadCommitted" });
+        chunk.forEach((sessionId, position) => results.push(toSessionOrganizationBatchResult(sessionId, outcomes[position]!)));
+    }
+    return results;
 }

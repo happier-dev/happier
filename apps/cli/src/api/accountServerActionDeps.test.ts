@@ -1501,28 +1501,29 @@ describe('Account API token HTTP adapter', () => {
     expect([...folders]).toHaveLength(1);
   });
 
-  it.each(['exact', 'selector'] as const)('sets and clears tag assignments through the real %s Action transport without display keys', async form => {
-    const { SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
+  it('sets and clears tag assignments through the real batch Action transport without display keys', async () => {
+    const { SessionOrganizationBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/organization/batch');
+    const { SetSessionTagAssignmentsResponseSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
     let tagIds: string[] = [];
     let encryptionReads = 0;
     app.get('/v1/account/encryption', async () => { encryptionReads += 1; return { mode: 'e2ee', updatedAt: 1 }; });
-    app.put('/v2/session-organization/tag-assignments/:sessionId', async request => {
-      const body = SetSessionTagAssignmentsRequestSchema.parse(request.body);
-      const { sessionId } = request.params as { sessionId: string };
-      tagIds = body.tagIds;
-      return SetSessionTagAssignmentsResponseSchema.parse({ sessionId, tagIds });
+    app.post('/v2/session-organization/batch', async request => {
+      const { sessionIds, op } = SessionOrganizationBatchRequestV1Schema.parse(request.body);
+      if (op.kind !== 'tags' || !('tagIds' in op.request)) throw new Error('Unexpected batch op');
+      tagIds = op.request.tagIds;
+      return { results: sessionIds.map(sessionId => ({ sessionId, ok: true,
+        result: SetSessionTagAssignmentsResponseSchema.parse({ sessionId, tagIds }) })) };
     });
     // Only HTTP is substituted by the existing Fastify adapter. Catalog input,
-    // SessionTarget preparation, Account transport and acknowledgement stay real.
+    // Account transport and acknowledgement stay real.
     const executor = createActionExecutor(createAccountServerActionDeps({ token: 'interactive',
       serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
-    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home', defaultSessionId: 'session-1' };
-    const sessionId = form === 'exact' ? 'session-1' : { selector: 'self' as const };
-    const assigned = await executor.execute('session.tags.set', { sessionId, tagIds: ['tag-1'] }, context);
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home' };
+    const assigned = await executor.execute('session.tags.set', { sessionIds: ['session-1'], tagIds: ['tag-1'] }, context);
     expect(tagIds).toEqual(['tag-1']);
-    expect(assigned).toEqual({ ok: true, result: { sessionId: 'session-1', tagIds: ['tag-1'] } });
-    expect(await executor.execute('session.tags.set', { sessionId, tagIds: [] }, context))
-      .toEqual({ ok: true, result: { sessionId: 'session-1', tagIds: [] } });
+    expect(assigned).toEqual({ ok: true, result: { results: [{ sessionId: 'session-1', ok: true, result: { sessionId: 'session-1', tagIds: ['tag-1'] } }] } });
+    expect(await executor.execute('session.tags.set', { sessionIds: ['session-1'], tagIds: [] }, context))
+      .toEqual({ ok: true, result: { results: [{ sessionId: 'session-1', ok: true, result: { sessionId: 'session-1', tagIds: [] } }] } });
     expect(tagIds).toEqual([]);
     expect(encryptionReads).toBe(0);
   });

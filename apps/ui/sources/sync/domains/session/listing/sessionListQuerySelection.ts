@@ -19,8 +19,8 @@ function hasSessionListRowSelection(query: SessionListQueryV1): boolean {
 
 /**
  * Which membership inputs a batch of row-level Session writes can move. The change
- * planner derives it from the row-only hints; organization, access and relation
- * edits never arrive as row-level writes, so they are absent here by construction.
+ * planner derives it from the row-only hints and from pin and standing hints that
+ * name their Sessions; access and relation edits never arrive as row-level writes.
  */
 export type SessionListRowMembershipFacets = Readonly<{
     /** Pending requests, readiness, transcript and read cursor feed personal attention. */
@@ -29,6 +29,8 @@ export type SessionListRowMembershipFacets = Readonly<{
     metadata: boolean;
     /** Runtime activity and turn status decide published liveness. */
     activity: boolean;
+    /** Pins and attention standings move relevance, attention and the active first page's pinned members. */
+    organization: boolean;
 }>;
 
 export function canRowWriteChangeSessionListMembership(
@@ -53,6 +55,8 @@ function canRowFacetsChangeSessionListMembership(
         || query.underSessionId !== undefined || query.coordinator !== undefined);
     // Hidden-inactive corpora admit inactive rows only through attention.
     const liveness = query.scope !== 'my_work' && !query.includeInactive && (facets.activity || facets.attention);
+    // Organization edits can move any selection; row-decided ones place the re-read rows instead.
+    if (facets.organization) return true;
     // Saved membership and the narrower scopes keep their conservative re-read.
     const opaque = query.membership !== undefined
         || (query.scope !== 'my_work' && query.scope !== 'all_accessible');

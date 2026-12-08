@@ -193,7 +193,8 @@ describe('session bulk attention standing', () => {
     });
 
     it('writes standing for reachable sessions and skips the ones the action never applied to', async () => {
-        const setSessionAttentionStanding = vi.fn(async () => undefined);
+        const setSessionAttentionStandings = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map((entry) => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.setAttentionStanding },
@@ -201,12 +202,13 @@ describe('session bulk attention standing', () => {
                 bulkTarget({ key: 'a', sessionId: 'a', standing: false }),
                 bulkTarget({ key: 'b', sessionId: 'b' }),
             ],
-            context: { setSessionAttentionStanding, concurrencyLimit: 1 },
+            context: { setSessionAttentionStandings, concurrencyLimit: 1 },
         });
 
-        expect(setSessionAttentionStanding).toHaveBeenCalledTimes(1);
-        expect(setSessionAttentionStanding).toHaveBeenCalledWith({
-            target: expect.objectContaining({ sessionId: 'a' }),
+        expect(setSessionAttentionStandings).toHaveBeenCalledTimes(1);
+        expect(setSessionAttentionStandings).toHaveBeenCalledWith({
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ sessionId: 'a' })],
             standing: true,
         });
         expect(result.succeeded.map((entry) => entry.target.sessionId)).toEqual(['a']);
@@ -214,16 +216,18 @@ describe('session bulk attention standing', () => {
     });
 
     it('clears standing when the clear id is dispatched', async () => {
-        const setSessionAttentionStanding = vi.fn(async () => undefined);
+        const setSessionAttentionStandings = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map((entry) => ({ sessionId: entry.sessionId, ok: true as const })));
 
         await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.clearAttentionStanding },
             targets: [bulkTarget({ key: 'a', sessionId: 'a', standing: true })],
-            context: { setSessionAttentionStanding },
+            context: { setSessionAttentionStandings },
         });
 
-        expect(setSessionAttentionStanding).toHaveBeenCalledWith({
-            target: expect.objectContaining({ sessionId: 'a' }),
+        expect(setSessionAttentionStandings).toHaveBeenCalledWith({
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ sessionId: 'a' })],
             standing: false,
         });
     });

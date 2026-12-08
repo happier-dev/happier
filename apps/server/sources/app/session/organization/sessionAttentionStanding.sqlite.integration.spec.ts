@@ -14,6 +14,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { setSessionAttentionStandingInTx } from "./organizationMutations";
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema } from "@happier-dev/protocol/sessions/organization/batch";
 
 type OrganizationAccount = Readonly<{ accountId: string; sessionId: string }>;
 const deliveredMessages: ExpoPushMessage[] = [];
@@ -24,14 +25,23 @@ async function createBadgePushToken(accountId: string): Promise<string> {
     return token;
 }
 
+/** One Session's standing through the batch route, answered with that Session's own result. */
 function createStandingRouteBuilder() {
-    return createRouteTestBuilder({
-        method: "PUT",
-        path: "/v2/session-organization/attention-standings/:sessionId",
+    const batch = createRouteTestBuilder({
+        method: "POST",
+        path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
         registerRoutes(app) {
             registerSessionOrganizationRoutes(app as unknown as Fastify);
         },
     });
+    return {
+        invoke: async (input: Readonly<{ userId: string; params: Readonly<{ sessionId: string }>; body: unknown }>) => {
+            const { reply, response } = await batch.invoke({ userId: input.userId,
+                body: { sessionIds: [input.params.sessionId], op: { kind: "attentionStanding", request: input.body } } });
+            const entry = SessionOrganizationBatchResponseV1Schema.parse(response).results[0]!;
+            return { reply, response: entry.ok ? entry.result : entry };
+        },
+    };
 }
 
 function createSnapshotRouteBuilder() {
@@ -112,8 +122,7 @@ describe("session attention standings on SQLite", () => {
         const stale = await route.invoke({
             userId: accountId, params: { sessionId }, body: { remindAt, expectedAgentStateVersion: 1 },
         });
-        expect(stale.reply.statusCode).toBe(409);
-        expect(stale.response).toEqual({ error: "session_attention_changed" });
+        expect(stale.response).toEqual({ sessionId, ok: false, error: "session_attention_changed" });
         await expect(db.accountSessionReadState.findUniqueOrThrow({ where: readStateKey }))
             .resolves.toMatchObject({ lastViewedSessionSeq: 0 });
         await expect(db.sessionAttentionStanding.findUnique({ where: readStateKey })).resolves.toBeNull();
@@ -285,7 +294,7 @@ describe("session attention standings on SQLite", () => {
             body: { remindAt: Date.now() + 60_000 },
         });
 
-        expect(response.reply.statusCode).toBe(404);
+        expect(response.response).toEqual({ sessionId, ok: false, error: "session-not-found" });
         await expect(db.sessionAttentionStanding.count({
             where: { accountId, sessionId },
         })).resolves.toBe(0);
@@ -416,7 +425,7 @@ describe("session attention standings on SQLite", () => {
         ).resolves.toEqual({ version: 1 });
         await expect(
             db.accountChange.findFirst({
-                where: { accountId, entityId: "session-organization" },
+                where: { accountId, entityId: "session-organization-attention-standings" },
                 select: { hint: true },
             }),
         ).resolves.toEqual({
@@ -537,8 +546,8 @@ describe("session attention standings on SQLite", () => {
         await db.session.update({ where: { id: sessionId }, data: { archivedAt: new Date() } });
 
         const rejected = await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: false } });
-        expect(rejected.reply.statusCode).toBe(404);
-        expect(rejected.response).toEqual({ error: "Session not found" });
+        expect(rejected.reply.statusCode).toBe(200);
+        expect(rejected.response).toEqual({ sessionId, ok: false, error: "session-not-found" });
 
         const cleared = await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: null } });
         expect(cleared.reply.statusCode).toBe(200);

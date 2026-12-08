@@ -9,6 +9,7 @@ import { buildSessionOrganizationListViewState, type SessionOrganizationListView
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
 import { useSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationTagLabels } from '@/sync/ops/sessionOrganization';
+import { requireSingleSessionActionValue, requireSingleSessionOrganizationResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
@@ -49,7 +50,7 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
         await executeSessionAction({ actionId: SESSION_ACTION_EDIT_TAGS_ID, target, input: { tags }, context: { operations: {
             setTags: async (_sessionId, nextTags, options) => {
                 const scope = await requireSessionOrganizationMutationScope(options?.serverId ?? serverId);
-                await writeSessionOrganizationTagLabels({ scope, sessionId, tags: [...nextTags], executeAction: actions.execute });
+                requireSingleSessionOrganizationResult(await writeSessionOrganizationTagLabels({ scope, sessionIds: [sessionId], tags: [...nextTags], executeAction: actions.execute }));
             },
         } } });
     }, [actions.execute, serverId, sessionId, target]);
@@ -84,7 +85,7 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
             },
         });
         if (selected === undefined) return;
-        await actions.executeValue('session.section.set', { sessionId, sectionId: selected?.sectionId ?? null });
+        requireSingleSessionActionValue(await actions.executeValue('session.section.set', { sessionIds: [sessionId], sectionId: selected?.sectionId ?? null }));
     }, [actions.executeValue, currentFolderId, foldersEnabled, listView.sections, serverId, sessionId, sourceLabel]);
     const [movingToFolder, performMoveToFolder] = useHappyAction(moveToFolder);
     return { tagsAvailable: Boolean(serverId), foldersAvailable: Boolean(serverId) && foldersEnabled, tagMenuOpen, setTagMenuOpen, editingTags, tagMenuContent, tagsDetail,

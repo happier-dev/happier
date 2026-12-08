@@ -18,11 +18,11 @@ describe('schema-derived Action input hints', () => {
     expect(spec.inputSchema.safeParse({ sessionId: 'custom-id' }).success).toBe(true);
     expect(spec.inputSchema.safeParse({ sessionId: { selector: 'workers', of: 'lead' } }).success).toBe(true);
     expect(spec.inputSchema.safeParse({ sessionTitle: 'Known title' }).success).toBe(true);
-    for (const id of ['session.attention.set', 'session.read_state.set'] as const) {
-      const contextual = getActionSpec(id);
-      expect(resolveEffectiveActionInputFields(contextual, {}).find(field => field.path === 'sessionId'))
-        .toMatchObject({ widget: 'select', optionsSourceId: 'sessions.ids', allowCustomValue: true, required: true });
-    }
+    expect(resolveEffectiveActionInputFields(getActionSpec('session.read_state.set'), {}).find(field => field.path === 'sessionId'))
+      .toMatchObject({ widget: 'select', optionsSourceId: 'sessions.ids', allowCustomValue: true, required: true });
+    // A many-Session batch write takes its Sessions as one id list.
+    expect(resolveEffectiveActionInputFields(getActionSpec('session.attention.set'), {}).find(field => field.path === 'sessionIds'))
+      .toMatchObject({ widget: 'text_list', required: true });
     // A structured participant editor owns its whole value, rather than an overlapping leaf control.
     const nested = getActionSpec('discussion.participant.policy.set');
     expect(nested.inputHints?.fields.find(field => field.path === 'participant')).toMatchObject({ widget: 'json' });

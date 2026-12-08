@@ -2,7 +2,7 @@ import { SessionSectionSetResultV1Schema } from '@happier-dev/protocol/actions/s
 
 export type AcknowledgedActionInverse = Readonly<{
     actionId: 'session.section.set';
-    input: Readonly<{ sessionId: string; sectionId: string | null }>;
+    input: Readonly<{ sessionIds: readonly [string]; sectionId: string | null }>;
 }>;
 
 export type AcknowledgedActionResult = Readonly<{
@@ -32,12 +32,15 @@ export function readAcknowledgedActionResult(input: Readonly<{
     const parsed = SessionSectionSetResultV1Schema.safeParse(envelope
         ? envelope.ok === true && 'result' in envelope ? envelope.result : null
         : input.result);
-    if (!parsed.success || !('sessionId' in parsed.data)) return null;
-    const { sessionId, sectionId, previousSectionId } = parsed.data;
+    // A move card describes one Session; a multi-Session move has no single inverse to offer.
+    if (!parsed.success || !('results' in parsed.data) || parsed.data.results.length !== 1) return null;
+    const entry = parsed.data.results[0]!;
+    if (!entry.ok) return null;
+    const { sessionId, sectionId, previousSectionId } = entry;
     return {
         kind: 'session_section_changed', sessionId, sectionId, previousSectionId,
         inverse: sectionId === previousSectionId ? null : {
-            actionId: 'session.section.set', input: { sessionId, sectionId: previousSectionId },
+            actionId: 'session.section.set', input: { sessionIds: [sessionId], sectionId: previousSectionId },
         },
     };
 }

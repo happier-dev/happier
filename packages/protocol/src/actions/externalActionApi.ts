@@ -21,6 +21,7 @@ import { SessionInitialAccessDraftV1Schema } from '../sessions/access/sessionIni
 export * from './externalActionHttpError.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -1065,6 +1066,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Exact non-content Discussion root needed by Home-owned recipient repair. */
   discussionId: z.optional(DiscussionIdSchema),
   discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+  /** Exact sorted Session set of a Session-list Action; the receiving Machine checks it against the sealed input. */
+  sessionIds: z.optional(ExternalActionSessionBatchIdsV1Schema),
   /** Non-content terminal session operand of a terminal read; the receiving Machine checks it against the sealed input. */
   terminalId: z.optional(TerminalStreamReadRequestSchema.shape.terminalId),
   target: z.optional(ExternalActionTargetV1Schema),
@@ -1231,6 +1234,48 @@ export function projectExternalActionDiscussionEnvelopeOperandsV1(input: Readonl
     throw new TypeError('Unexpected Discussion admission');
   }
   return { ...(discussionId === undefined ? {} : { discussionId }), ...(discussionTask === undefined ? {} : { discussionTask }) };
+}
+
+/** Canonical (sorted, unique) Session set of a Session-list Action; the only form a proof binds. */
+export const ExternalActionSessionBatchIdsV1Schema = lazyZodSchema(() => z.array(ExternalActionTargetIdV1Schema).check(
+  z.minLength(1),
+  z.refine(ids => ids.every((id, index) => index === 0 || ids[index - 1]! < id), { message: 'Session ids must be sorted and unique' }),
+));
+
+const SESSION_BATCH_ACTION_IDS_V1: ReadonlySet<string> = new Set(Object.values(SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1));
+
+function canonicalExternalActionSessionBatchIdsV1(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.some(id => typeof id !== 'string')) return null;
+  const sorted = [...value as string[]].sort();
+  const parsed = ExternalActionSessionBatchIdsV1Schema.safeParse(sorted);
+  return parsed.success ? parsed.data : null;
+}
+
+/** A Session-list Action names its Session set in plaintext input; nothing else is visible to Home. */
+export function projectExternalActionSessionBatchOperandsV1(actionId: string, input: unknown): { sessionIds?: string[] } {
+  if (!SESSION_BATCH_ACTION_IDS_V1.has(actionId) || input === null || typeof input !== 'object' || Array.isArray(input)) return {};
+  const sessionIds = canonicalExternalActionSessionBatchIdsV1(Reflect.get(input, 'sessionIds'));
+  if (!sessionIds) throw new TypeError('Session-list Action requires a unique Session set');
+  return { sessionIds };
+}
+
+/** V1 derives the Session set from plaintext. V2 carries it as a non-content operand authenticated on open. */
+export function projectExternalActionSessionBatchEnvelopeOperandsV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): { sessionIds?: string[] } {
+  if (input.envelope.v === 1) return projectExternalActionSessionBatchOperandsV1(input.actionId, input.envelope.input);
+  const { sessionIds } = input.envelope;
+  if (sessionIds !== undefined && !SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Unexpected Session set');
+  if (sessionIds === undefined && SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Session-list Action requires a Session set');
+  return sessionIds === undefined ? {} : { sessionIds: [...sessionIds] };
+}
+
+/** The batch HTTP body's Session set equals, as a set, the one its proof admitted. */
+export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionIds'>,
+  body: unknown): boolean {
+  if (!binding.sessionIds || body === null || typeof body !== 'object' || Array.isArray(body)) return false;
+  const requested = canonicalExternalActionSessionBatchIdsV1(Reflect.get(body, 'sessionIds'));
+  return requested !== null && sameStrictJsonValue(requested, [...binding.sessionIds]);
 }
 
 /** The terminal session an interactive read addresses; V2 carries it as a non-content operand. */
@@ -1689,6 +1734,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),
+    /** Exact sorted Session set admitted by a Session-list Action request; its one HTTP effect must name exactly this set. */
+    sessionIds: z.optional(ExternalActionSessionBatchIdsV1Schema),
     discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
     /** Exact admitted Environment; no controller-wide Machine authority is implied. */
     environmentId: z.optional(DeploymentIdentifierV1Schema),

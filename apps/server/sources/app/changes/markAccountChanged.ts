@@ -21,6 +21,7 @@ import { logger } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
 import { coalesceAccountKvChangeHintInTx, compactAccountKvChangeHint } from './accountKvChangeHint';
+import { isSessionOrganizationRowChangeEntity, sessionOrganizationRowHintCaseSql, stampSessionOrganizationRowHint } from './sessionOrganizationChangeHint';
 import type { AccountChangeRowFacts } from './readAccountChangesPage';
 
 /** An allocation intent, resolved only by the transaction's publication phase. */
@@ -1159,6 +1160,7 @@ async function publishAccountChanged(
                         AND EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
                         AND EXCLUDED."hint" ? 'rowIds'
                     THEN EXCLUDED."hint" || jsonb_build_object('previousCollectionCursor', "AccountChange"."cursor")
+                    ${sessionOrganizationRowHintCaseSql('EXCLUDED', '"AccountChange"."cursor"')}
                     ELSE EXCLUDED."hint"
                 END,
                 "sessionId" = EXCLUDED."sessionId",
@@ -1243,7 +1245,8 @@ async function publishAccountChanged(
     // Prisma providers. Use the actual predecessor covered by that fence.
     const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
         ? pluginDomainHint.data : undefined;
-    const current = collectionHint && !('full' in collectionHint)
+    const organizationRow = isSessionOrganizationRowChangeEntity(kind, entityId);
+    const current = (collectionHint && !('full' in collectionHint)) || organizationRow
         ? await tx.accountChange.findUnique({
             where: {
                 accountId_kind_entityId: {
@@ -1266,6 +1269,7 @@ async function publishAccountChanged(
         ? await coalesceDiscussionChangeHintInTx(tx, accountId, entityId, hint)
         : kind === 'session' ? await coalesceSessionProjectionChangeHintInTx(tx, accountId, entityId, hint, cursor)
         : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
+        : organizationRow ? stampSessionOrganizationRowHint(hint, current?.cursor)
         : preciseCollectionHint ?? hint;
 
     const stored = await tx.accountChange.upsert({

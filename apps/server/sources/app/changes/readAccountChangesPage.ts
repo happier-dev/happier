@@ -8,6 +8,7 @@ import { ChangeKindSchema, readAuthoritativeSessionDeletionChangeV1, type Change
 import { ExecutionRunIdSchema, SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { projectAccountKvChangeHint } from './accountKvChangeHint';
+import { isSessionOrganizationRowChangeEntity, projectSessionOrganizationRowChangeHint } from './sessionOrganizationChangeHint';
 import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
 
 function isPendingStateChangeHint(value: unknown): value is Record<string, unknown> {
@@ -163,6 +164,9 @@ export function projectAccountChangesPage(input: Readonly<{
             }
             if (row.kind === 'pluginDomain') return { ...base, hint: projectCollectionChangeHint(row.hint, input.after) ?? null };
             if (row.kind === 'kv') return { ...base, hint: projectAccountKvChangeHint(row.hint, input.after) ?? null };
+            if (isSessionOrganizationRowChangeEntity(row.kind, row.entityId)) {
+                return { ...base, hint: projectSessionOrganizationRowChangeHint(row.hint, input.after) ?? null };
+            }
             return { ...base,
                 hint: row.kind === 'session' && canProjectPendingExecutionRunTargets(row.hint)
                     ? {

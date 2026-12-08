@@ -1350,17 +1350,20 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const result = await listRuns({ filter: body.request });
                 return Response.json({ runs: result.runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, nextCursor: result.nextCursor });
             }
-            if (path.startsWith('/v2/session-organization/attention-standings/')) {
-                const sessionId = decodeURIComponent(path.split('/').at(-1)!);
-                const request = SetSessionAttentionStandingRequestSchema.parse(JSON.parse(String(init?.body)));
-                executed.push({ actionId: 'session.attention.set', input: { sessionId, ...request } });
-                if (attentionConflict) return Response.json({ error: 'session_attention_changed' }, { status: 409 });
-                return Response.json(SetSessionAttentionStandingResponseSchema.parse({ standing:
-                    request.standing === null || request.remindAt === null ? null : {
-                        sessionId, standing: request.standing ?? false, updatedAt: 1,
-                        ...(typeof request.remindAt === 'number' ? { remindAt: request.remindAt } : {}),
-                    },
-                }));
+            if (path === '/v2/session-organization/batch') {
+                const batch = JSON.parse(String(init?.body)) as { sessionIds: string[]; op: { kind: string; request: unknown } };
+                expect(batch.op.kind).toBe('attentionStanding');
+                const request = SetSessionAttentionStandingRequestSchema.parse(batch.op.request);
+                return Response.json({ results: batch.sessionIds.map((sessionId) => {
+                    executed.push({ actionId: 'session.attention.set', input: { sessionId, ...request } });
+                    if (attentionConflict) return { sessionId, ok: false, error: 'session_attention_changed' };
+                    return { sessionId, ok: true, result: SetSessionAttentionStandingResponseSchema.parse({ standing:
+                        request.standing === null || request.remindAt === null ? null : {
+                            sessionId, standing: request.standing ?? false, updatedAt: 1,
+                            ...(typeof request.remindAt === 'number' ? { remindAt: request.remindAt } : {}),
+                        },
+                    }) };
+                }) });
             }
             if (path.endsWith('/read-state')) {
                 const sessionId = decodeURIComponent(path.split('/').at(-2)!);

@@ -6,7 +6,8 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { setSessionAttentionStanding } from './setSessionAttentionStanding';
+import { requireSingleSessionOrganizationResult } from './sessionOrganizationBatch';
+import { setSessionAttentionStandings } from './setSessionAttentionStanding';
 
 /** A focused opening is reminder acknowledgement, independently of transcript read state. */
 export function beginSessionReminderViewing(
@@ -39,7 +40,7 @@ export function beginSessionReminderViewing(
                 || latestRecord.remindAt !== record.remindAt
                 || latestRecord.standing !== record.standing
                 || latestRecord.updatedAt !== record.updatedAt) return;
-            await setSessionAttentionStanding({ ...resolved.scope, sessionId, remindAt: null });
+            requireSingleSessionOrganizationResult(await setSessionAttentionStandings({ ...resolved.scope, sessionIds: [sessionId], remindAt: null }));
         })(), { tag: 'sessionReminderViewing.clearDueReminder' });
     };
 

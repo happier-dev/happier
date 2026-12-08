@@ -2,6 +2,7 @@ import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type Acco
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Tx } from "@/storage/inTx";
+import { SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS } from "@/app/changes/sessionOrganizationChangeHint";
 
 /**
  * Counts, hierarchy and whole replacements belong to one Account aggregate.
@@ -13,10 +14,11 @@ import type { Tx } from "@/storage/inTx";
 export async function acquireSessionOrganizationMutationAdmissionInTx(
     tx: Tx,
     accountId: string,
-    sessionId?: string,
+    /** Sessions whose full audience the write publishes to; one cohort covers a whole batch chunk. */
+    sessionIds?: readonly string[],
 ): Promise<void> {
-    if (sessionId !== undefined) {
-        await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [accountId], { intent: "exclusive" });
+    if (sessionIds !== undefined) {
+        await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [accountId], { intent: "exclusive" });
     } else {
         await acquireAccountChangePublicationLocksInTx(tx, [accountId], { includeSingleAccount: true, intent: "exclusive" });
     }
@@ -119,6 +121,7 @@ export async function markSessionOrganizationChanged(
         kind: "account",
         // Folder structure and Workflow moves must survive later Session-only edits in the coalesced feed.
         entityId: params.scope === "folders" ? SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1
+            : params.scope === "pins" || params.scope === "attentionStandings" ? SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS[params.scope]
             : params.scope === "folderAssignments" && params.resourceIds?.length === 1
                 ? buildWorkflowFolderAssignmentChangeEntityIdV1(params.resourceIds[0]!) : "session-organization",
         hint: buildSessionOrganizationHint(params),
@@ -172,24 +175,28 @@ export async function markSessionOrganizationDisplayMigrationChanged(
     });
 }
 
+/**
+ * Each Session keeps its own folder-assignment row in the change feed, which clients read by
+ * Session id; a batch chunk bumps the organization checkpoint once for all of them.
+ */
 export async function markSessionFolderAssignmentChanged(
     tx: Tx,
     params: Readonly<{
         accountId: string;
-        sessionId: string;
+        sessionIds: readonly string[];
         folderId: string | null;
     }>,
-): Promise<AccountChangePublication> {
+): Promise<void> {
+    if (params.sessionIds.length === 0) return;
     await bumpSessionOrganizationCheckpoint(tx, params.accountId);
-    return await markAccountChanged(tx, {
-        accountId: params.accountId,
-        kind: "session",
-        entityId: params.sessionId,
-        hint: buildSessionFolderAssignmentHint({
-            sessionId: params.sessionId,
-            folderId: params.folderId,
-        }),
-    });
+    for (const sessionId of params.sessionIds) {
+        await markAccountChanged(tx, {
+            accountId: params.accountId,
+            kind: "session",
+            entityId: sessionId,
+            hint: buildSessionFolderAssignmentHint({ sessionId, folderId: params.folderId }),
+        });
+    }
 }
 
 export async function markBulkSessionFolderAssignmentsChanged(

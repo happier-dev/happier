@@ -59,9 +59,9 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         return { body: { success: true, metadataLayoutVersion: 1,
             sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
     } });
-    homes.answer(serverId, `PUT /v2/session-organization/pins/${sessionId}`, { body: {
+    homes.answer(serverId, 'POST /v2/session-organization/batch', { body: { results: [{ sessionId, ok: true, result: {
         pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: false, railPinned: true },
-    } });
+    } }] } });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://bot-promotion.test',
         accountId: 'bot-owner', credentials, request: homes.request });
     getStorage().getState().activateProfileScope({ serverId, accountId: 'bot-owner' });
@@ -75,8 +75,8 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
     const executor = createDefaultActionExecutor();
     const context = { surface: 'ui', authority: 'present_user', serverId } as const;
     expect(await executor.execute('session.bot.set', { sessionId, bot: { kind: 'bot' } }, context)).toMatchObject({ ok: true });
-    expect(await executor.execute('session.organization.pin.set', { sessionId, pinned: true, surface: 'rail' }, context))
-        .toMatchObject({ ok: true, result: { pin: { railPinned: true, listPinned: false } } });
+    expect(await executor.execute('session.organization.pin.set', { sessionIds: [sessionId], pinned: true, surface: 'rail' }, context))
+        .toMatchObject({ ok: true, result: { results: [{ sessionId, ok: true, result: { pin: { railPinned: true, listPinned: false } } }] } });
     expect(getStorage().getState().sessionListRowsByServerId[serverId]?.[sessionId]?.metadata?.bot).toEqual({ kind: 'bot' });
     expect(getStorage().getState().sessionListRowsByServerId[serverId]?.[unrelated.id]).toBe(unrelatedBefore);
     expect(metadataWrites).toBe(1);

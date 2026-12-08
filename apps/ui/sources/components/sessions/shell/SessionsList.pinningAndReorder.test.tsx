@@ -21,8 +21,9 @@ const routerPushSpy = vi.fn();
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 let hideInactiveSessions = false;
 let homeA: string;
-const pinPath = '/v2/session-organization/pins/sess_a';
-const tagsPath = '/v2/session-organization/tag-assignments/sess_a';
+const organizationBatchPath = '/v2/session-organization/batch';
+const organizationRequestsFor = (kind: 'pin' | 'tags') => home.requestsFor(organizationBatchPath)
+    .filter(request => (request.input as { op?: { kind?: string } } | undefined)?.op?.kind === kind);
 let previousStorageState: ReturnType<typeof import('@/sync/domains/state/storageStore').storage.getState>;
 
 let pinnedSessionKeysV1: string[] = [];
@@ -426,8 +427,10 @@ describe('SessionsList pinning + per-group ordering', () => {
         await home.reset();
         homeA = await home.addHome({ name: 'Server A', serverUrl: 'https://server-a.example.test', serverIdentityId: 'srv_server_a', accountId: 'account-a' });
         await home.addHome({ name: 'Server B', serverUrl: 'https://server-b.example.test', serverIdentityId: 'srv_server_b', accountId: 'account-b', active: false });
-        home.answer(homeA, pinPath, { body: { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
-        home.answer(homeA, tagsPath, { body: { sessionId: 'sess_a', tagIds: ['fixture-tag-2'] } });
+        home.answer(homeA, organizationBatchPath, { select: input => ({ body: { results: [{ sessionId: 'sess_a', ok: true,
+            result: (input as { op: { kind: string } }).op.kind === 'pin'
+                ? { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } }
+                : { sessionId: 'sess_a', tagIds: ['fixture-tag-2'] } }] } }) });
         connection = await restoreServerAccountForTest({
             serverUrl: 'https://server-a.example.test', serverIdentityId: 'srv_server_a',
             accountId: 'account-a', request,
@@ -639,8 +642,8 @@ describe('SessionsList pinning + per-group ordering', () => {
             await Promise.resolve();
         });
 
-        await waitForHomeGovernance(() => expect(home.requestsFor(tagsPath)).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { tagIds: ['fixture-tag-2'] },
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { tagIds: ['fixture-tag-2'] } } },
             token: home.findByServerUrl('https://server-a.example.test')?.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -663,7 +666,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             await Promise.resolve();
         });
 
-        expect(home.requestsFor(tagsPath)).toEqual([]);
+        expect(organizationRequestsFor('tags')).toEqual([]);
     });
 
     it('shows pinned server badges only when multiple servers are selected', async () => {
@@ -704,8 +707,8 @@ describe('SessionsList pinning + per-group ordering', () => {
             await Promise.resolve();
         });
 
-        await waitForHomeGovernance(() => expect(home.requestsFor(pinPath)).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { pinned: true },
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } },
             token: home.findByServerUrl('https://server-a.example.test')?.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -718,7 +721,7 @@ describe('SessionsList pinning + per-group ordering', () => {
         const serverId = 'https://home.example.test:8443';
         const exactHome = await home.addHome({ name: 'Remote Home', serverUrl: serverId, serverIdentityId: 'srv_home_url', accountId: 'account-url' });
         mockAllowedServerIds = [serverId];
-        home.answer(exactHome, pinPath, { body: { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 2, listPinned: true, railPinned: false } } });
+        home.answer(exactHome, organizationBatchPath, { body: { results: [{ sessionId: 'sess_a', ok: true, result: { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 2, listPinned: true, railPinned: false } } }] } });
         await connection?.dispose();
         connection = await restoreServerAccountForTest({
             serverUrl: serverId, serverIdentityId: 'srv_home_url', accountId: 'account-url', request,
@@ -766,8 +769,8 @@ describe('SessionsList pinning + per-group ordering', () => {
             await Promise.resolve();
         });
 
-        await waitForHomeGovernance(() => expect(home.requestsFor(pinPath)).toEqual([expect.objectContaining({
-            serverId: exactHome, serverUrl: serverId, input: { pinned: true }, token: home.findByServerUrl(serverId)?.token,
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
+            serverId: exactHome, serverUrl: serverId, input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: home.findByServerUrl(serverId)?.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey('srv_home_url', 'sess_a')]).toEqual({
@@ -777,7 +780,7 @@ describe('SessionsList pinning + per-group ordering', () => {
     });
 
     it('shows actionable pin errors instead of silently rolling the row back', async () => {
-        home.answer(homeA, pinPath, { status: 400, body: { error: 'session-pin-limit-exceeded' } });
+        home.answer(homeA, organizationBatchPath, { body: { results: [{ sessionId: 'sess_a', ok: false, error: 'session-pin-limit-exceeded' }] } });
         const screen = await renderSessionsList();
         const row = expectPresent(findSessionItem(screen, 'sess_a'), 'expected sess_a session row');
 
@@ -811,7 +814,7 @@ describe('SessionsList pinning + per-group ordering', () => {
                 await Promise.resolve();
             });
 
-            expect(home.requestsFor(tagsPath)).toEqual([]);
+            expect(organizationRequestsFor('tags')).toEqual([]);
             await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
             expect(modalAlertSpy).toHaveBeenCalledWith(
                 'common.error',

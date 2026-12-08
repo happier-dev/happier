@@ -51,8 +51,17 @@ export type SessionListSelectionActionBarHostProps = Readonly<{
 
 type RunningActionState = Readonly<{
     actionId: SessionBulkActionId;
+    title: string;
     progress: SessionBulkActionProgressSnapshot;
 }>;
+
+/** The last action's outcome: the bar's quiet status beside the count, never a state the selection has to leave. */
+type ActionResultState = Readonly<{
+    title: string;
+    result: SessionBulkActionExecutionResult;
+}>;
+
+const SELECT_FAILED_ACTION_ID = 'session-list.select-failed';
 
 type ConfirmActionState = PreparedBulkAction & Readonly<{
     descriptor: SessionBulkActionDescriptor;
@@ -118,7 +127,6 @@ function buildFailureResult(params: Readonly<{
         failed: results,
         skipped: [],
         cancelled: [],
-        remainingSelectedKeys: params.targets.map((target) => target.key),
         progress,
     };
 }
@@ -193,7 +201,8 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
     const selectionActions = useOptionalSessionListSelectionActions();
     const [confirmAction, setConfirmAction] = React.useState<ConfirmActionState | null>(null);
     const [runningAction, setRunningAction] = React.useState<RunningActionState | null>(null);
-    const [result, setResult] = React.useState<SessionBulkActionExecutionResult | null>(null);
+    const [actionResult, setActionResult] = React.useState<ActionResultState | null>(null);
+    const result = actionResult?.result ?? null;
     const cancelStateRef = React.useRef<{ cancelled: boolean } | null>(null);
     const selectedTargets = React.useMemo(() => {
         const targetsByKey = props.targetsByKey;
@@ -236,22 +245,22 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         return selection.eligibleKeys.has(entityKey) && !selection.selectedKeys.has(entityKey);
     }), [selection.eligibleKeys, selection.entityKeysByOccurrenceKey, selection.selectedKeys, selection.visibleOrderedKeys]);
 
-    const applyRemainingSelection = React.useCallback((nextResult: SessionBulkActionExecutionResult) => {
-        selectionActions?.setSelectedKeys(nextResult.remainingSelectedKeys);
-    }, [selectionActions]);
-
+    // The selection is left as it is after a run: the same Sessions stay selected for the next action, and rows the
+    // action took out of the view leave the selection through the selection owner's visible-order prune.
     const executeAction = React.useCallback(async (
         action: SessionBulkActionRequest,
+        title: string,
         targetSnapshot: readonly SessionBulkActionTarget[] = selectedTargets,
         executionContext?: PreparedBulkAction['executionContext'],
     ) => {
         if (!selectionActions) return;
         setConfirmAction(null);
-        setResult(null);
+        setActionResult(null);
         const targets = [...targetSnapshot];
         cancelStateRef.current = { cancelled: false };
         setRunningAction({
             actionId: action.id,
+            title,
             progress: createInitialProgress(targets.length),
         });
         try {
@@ -267,27 +276,24 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     onProgress: (progress) => {
                         setRunningAction({
                             actionId: action.id,
+                            title,
                             progress,
                         });
                         props.bulkActionContext?.onProgress?.(progress);
                     },
                 },
             });
-            setResult(nextResult);
-            applyRemainingSelection(nextResult);
+            setActionResult({ title, result: nextResult });
         } catch (error) {
-            const failedResult = buildFailureResult({
-                actionId: action.id,
-                targets,
-                reason: reasonFromUnknown(error),
+            setActionResult({
+                title,
+                result: buildFailureResult({ actionId: action.id, targets, reason: reasonFromUnknown(error) }),
             });
-            setResult(failedResult);
-            applyRemainingSelection(failedResult);
         } finally {
             cancelStateRef.current = null;
             setRunningAction(null);
         }
-    }, [applyRemainingSelection, props.bulkActionContext, selectedTargets, selectionActions]);
+    }, [props.bulkActionContext, selectedTargets, selectionActions]);
 
     const resolveActionRequest = React.useCallback(async (actionId: SessionBulkActionId): Promise<PreparedBulkAction | null> => {
         switch (actionId) {
@@ -334,18 +340,15 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         try {
             prepared = await resolveActionRequest(descriptor.id);
         } catch (error) {
-            const failedResult = buildFailureResult({
-                actionId: descriptor.id,
-                targets: selectedTargets,
-                reason: reasonFromUnknown(error),
+            setActionResult({
+                title: descriptor.title,
+                result: buildFailureResult({ actionId: descriptor.id, targets: selectedTargets, reason: reasonFromUnknown(error) }),
             });
-            setResult(failedResult);
-            applyRemainingSelection(failedResult);
             return;
         }
         if (!prepared) return;
         if (descriptor.requiresConfirmation) {
-            setResult(null);
+            setActionResult(null);
             setConfirmAction({
                 ...prepared,
                 descriptor,
@@ -353,24 +356,27 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             });
             return;
         }
-        await executeAction(prepared.request, selectedTargets, prepared.executionContext);
-    }, [applyRemainingSelection, executeAction, resolveActionRequest, runningAction, selectedTargets]);
+        await executeAction(prepared.request, descriptor.title, selectedTargets, prepared.executionContext);
+    }, [executeAction, resolveActionRequest, runningAction, selectedTargets]);
 
     const handleCancelRunningAction = React.useCallback(() => {
         if (!cancelStateRef.current) return;
         cancelStateRef.current.cancelled = true;
     }, []);
 
-    const handleDismissResult = React.useCallback(() => {
-        setResult(null);
-        if (selection.count === 0) {
-            selectionActions?.exit();
-        }
-    }, [selection.count, selectionActions]);
+    const failedKeys = React.useMemo(
+        () => (result ? result.failed.map((entry) => entry.target.key) : []),
+        [result],
+    );
+    const selectionIsFailedOnly = failedKeys.length === selection.selectedKeys.size
+        && failedKeys.every((key) => selection.selectedKeys.has(key));
+    const handleSelectFailed = React.useCallback(() => {
+        selectionActions?.setSelectedKeys(failedKeys);
+    }, [failedKeys, selectionActions]);
 
     const handleCancelSelection = React.useCallback(() => {
         setConfirmAction(null);
-        setResult(null);
+        setActionResult(null);
         selectionActions?.exit();
     }, [selectionActions]);
 
@@ -389,38 +395,30 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         labelTestID?: string;
         count?: number;
         selectAll?: React.ComponentProps<typeof SelectionActionBar>['selectAll'];
+        status?: string | null;
+        progress?: number;
         actions: readonly SelectionActionBarAction[];
         dismiss: React.ComponentProps<typeof SelectionActionBar>['dismiss'];
     }> = runningAction
         ? {
             label: t('sessionsList.selectionProgress', {
+                action: runningAction.title,
                 completed: runningAction.progress.completed,
                 total: runningAction.progress.total,
             }),
+            progress: runningAction.progress.total > 0
+                ? Math.min(1, runningAction.progress.completed / runningAction.progress.total)
+                : 0,
             actions: [],
+            // While an action runs, Stop is the one way out.
             dismiss: {
                 testID: 'session-list-selection-cancel-running',
-                label: t('common.cancel'),
+                label: t('sessionsList.selectionStop'),
                 presentation: 'label',
                 onPress: handleCancelRunningAction,
             },
         }
-        : result && resultSummary
-            ? {
-                label: t('sessionsList.selectionResult', {
-                    succeeded: resultSummary.succeededCount,
-                    failed: resultSummary.failedCount,
-                    skipped: resultSummary.skippedCount,
-                }),
-                actions: [],
-                dismiss: {
-                    testID: 'session-list-selection-result-dismiss',
-                    label: t('common.done'),
-                    presentation: 'label',
-                    onPress: handleDismissResult,
-                },
-            }
-            : confirmAction && confirmDescriptor
+        : confirmAction && confirmDescriptor
                 ? {
                     label: t('sessionsList.selectionConfirm', {
                         action: confirmDescriptor.title,
@@ -433,7 +431,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                         accessibilityLabel: t('sessionsList.selectionConfirmA11yLabel', { action: confirmDescriptor.title }),
                         emphasis: confirmDescriptor.destructive ? 'destructive' : 'primary',
                         renderIcon: (color, size) => <Icon name={confirmDescriptor.icon} size={size} color={color} />,
-                        onPress: () => executeAction(confirmAction.request, confirmAction.targets, confirmAction.executionContext),
+                        onPress: () => executeAction(confirmAction.request, confirmDescriptor.title, confirmAction.targets, confirmAction.executionContext),
                     }],
                     dismiss: {
                         label: t('common.cancel'),
@@ -446,6 +444,14 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     labelAccessibilityLabel: t('sessionsList.selectionA11ySelectedCount', { count: presentedCount }),
                     labelTestID: 'session-list-selection-count-label',
                     count: presentedCount,
+                    // The last action's outcome rides beside the count; the verbs stay for the next action.
+                    status: actionResult && resultSummary ? t('sessionsList.selectionResult', {
+                        action: actionResult.title,
+                        succeeded: resultSummary.succeededCount,
+                        failed: resultSummary.failedCount,
+                        skipped: resultSummary.skippedCount,
+                        cancelled: resultSummary.cancelledCount,
+                    }) : null,
                     // Select all lives with the count, offered while some visible Sessions are not selected yet.
                     ...(hasUnselectedVisibleTargets ? { selectAll: {
                         testID: 'session-list-selection-select-all-visible',
@@ -454,6 +460,14 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                         onPress: () => selectionActions?.selectAllVisible(),
                     } } : {}),
                     actions: [
+                        ...(failedKeys.length > 0 && !selectionIsFailedOnly ? [{
+                            id: SELECT_FAILED_ACTION_ID,
+                            testID: 'session-list-selection-select-failed',
+                            label: t('sessionsList.selectionSelectFailed'),
+                            emphasis: 'secondary' as const,
+                            renderIcon: (color: string, size: number) => <Icon name="warning-circle" size={size} color={color} />,
+                            onPress: handleSelectFailed,
+                        }] : []),
                         ...actionDescriptors.map((descriptor): SelectionActionBarAction => ({
                             id: descriptor.id,
                             testID: `session-list-selection-action-${safeActionTestId(descriptor.id)}`,
@@ -490,6 +504,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                 labelTestID={barState.labelTestID}
                 count={barState.count}
                 selectAll={barState.selectAll}
+                status={barState.status}
+                statusTestID="session-list-selection-status"
+                progress={barState.progress}
                 actions={barState.actions}
                 dismiss={barState.dismiss}
             />

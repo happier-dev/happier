@@ -7,7 +7,9 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { createPermissionPolicyResult, assertAgentPermission } from '../callerContext.js';
 import { SESSION_PERMISSION_MODES } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { isPermissionModeGrantedV1 } from '../../../auth/apiTokenGrant.js';
-import { resolveSessionAttentionStandingRequest, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
+import { resolveSessionAttentionStandingRequest } from '../../../sessions/organization/attentionAction.js';
+import { readSessionOrganizationBatchResponseV1 } from '../../../sessions/organization/batch.js';
+import { SetSessionAttentionStandingResponseSchema } from '../../../sessions/organization/standings.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
@@ -199,18 +201,20 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
         if (actionId === 'session.attention.set') {
           const input = parsed.data as AdmittedActionInputById['session.attention.set'];
           const request = resolveSessionAttentionStandingRequest(input);
-          const sessionId = normalizeId(input.sessionId);
-          if (!request || !sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          if (!request) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionAttentionSet) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.attention.set' };
-          const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const result = await deps.sessionAttentionSet({ context: ctx, sessionId, request,
+          // One batch names Sessions of one Home; the first Session selects it.
+          const serverId = resolveServerIdForSession(deps, ctx, input.sessionIds[0]);
+          const result = await deps.sessionAttentionSet({ context: ctx, sessionIds: input.sessionIds, request,
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           const failure = readActionFailureEnvelope(result);
           if (failure) return failure;
-          const output = SessionAttentionSetResultV1Schema.safeParse(result);
-          if (!output.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
-          return completeActionResult(output.data);
+          const output = readSessionOrganizationBatchResponseV1(input.sessionIds, result);
+          if (!output || output.results.some(entry => entry.ok && !SetSessionAttentionStandingResponseSchema.safeParse(entry.result).success)) {
+            return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+          }
+          return completeActionResult(output);
         }
 
         if (actionId === 'session.approval_reviewer.set') {

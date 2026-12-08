@@ -23,8 +23,8 @@ describe('Session triage', () => {
         const schedule = await executeSessionTriage({ verb: 'snooze', remindAt: 1234, targets: [target], execute });
         await executeSessionTriage({ verb: 'snooze', remindAt: null, targets: [target], execute });
         expect(calls).toEqual([
-            ['session.attention.set', { sessionId: 'session', remindAt: 1234, expectedAgentStateVersion: 4 }, target],
-            ['session.attention.set', { sessionId: 'session', remindAt: null }, target],
+            ['session.attention.set', { sessionIds: ['session'], remindAt: 1234, expectedAgentStateVersion: 4 }, target],
+            ['session.attention.set', { sessionIds: ['session'], remindAt: null }, target],
         ]);
         expect(schedule[0]?.result).toBe(refusal);
     });
@@ -84,10 +84,10 @@ describe('Session triage', () => {
             },
         });
         expect(calls).toEqual([
-            ['session.attention.set', { sessionId: 'a', standing: false }, 'home-a'],
+            ['session.attention.set', { sessionIds: ['a'], standing: false }, 'home-a'],
             ['session.read_state.set', { sessionId: 'a', state: 'read' }, 'home-a'],
-            ['session.attention.set', { sessionId: 'b', standing: false }, 'home-b'],
-            ['session.attention.set', { sessionId: 'c', standing: false }, 'home-a'],
+            ['session.attention.set', { sessionIds: ['b'], standing: false }, 'home-b'],
+            ['session.attention.set', { sessionIds: ['c'], standing: false }, 'home-a'],
             ['session.read_state.set', { sessionId: 'c', state: 'read' }, 'home-a'],
         ]);
         expect(results.map(entry => entry.result.ok)).toEqual([true, false, true]);

@@ -20,8 +20,9 @@ import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from './foc
  * draws — a plugin's `List.SelectionActionBar`, the transcript's and a conversation's message selection,
  * and the session list's bulk actions. It owns chrome only: the floating material, the count (a chip that
  * offers Select all), one primary action in the inverted fill beside quiet ones, whether labels show, the ⋯
- * scrolling strip, the ✕, and a short enter/exit. It owns no selection, no execution, no confirmation and no progress —
- * each consumer keeps those and hands the bar a label and actions for the state it is in.
+ * scrolling strip, the ✕, and a short enter/exit. It owns no selection, no execution, no confirmation and no progress
+ * state — each consumer keeps those and hands the bar a label and actions for the state it is in. It only draws a progress
+ * fraction it is handed, as a hairline on its bottom edge.
  */
 export type HappierSelectionActionBarAction = Readonly<{
   id: string;
@@ -125,6 +126,11 @@ export type HappierSelectionActionBarProps = Readonly<{
   /** One quiet fact after the label ("Copied"). */
   status?: string | null;
   statusTestID?: string;
+  /**
+   * A running action's completed fraction (0..1), drawn as a hairline on the bar's bottom edge. Decorative: the label
+   * speaks the progress ("Archive · 3 of 5"), so the track is hidden from assistive tech. Omitted when nothing runs.
+   */
+  progress?: number | null;
   actions: readonly HappierSelectionActionBarAction[];
   /** Omitted for a bar that stands for as long as its page does (a decision bar): nothing to leave. */
   dismiss?: Readonly<{
@@ -220,6 +226,8 @@ const labelTextStyle: HappierPortableStyle = { fontSize: 13, lineHeight: 18, fon
 const capsuleLabelTextStyle: HappierPortableStyle = { fontSize: 15, lineHeight: 20, fontWeight: '600' };
 const actionTextStyle: HappierPortableStyle = { fontSize: 13, lineHeight: 18, fontWeight: '500' };
 const statusTextStyle: HappierPortableStyle = { fontSize: 12.5, lineHeight: 18 };
+/** The track reads as a faint rule under the fill, which is the bar's ink at full strength. */
+const PROGRESS_TRACK_OPACITY = 0.18;
 const CHEVRON_SIZE = 12;
 
 /** Hidden from people and assistive tech, laid out at its natural width however narrow the column (lab D3 rule). */
@@ -234,6 +242,7 @@ type Presented = Readonly<{
   selectAll?: HappierSelectionActionBarProps['selectAll'];
   status?: string | null;
   statusTestID?: string;
+  progress?: number | null;
   actions: readonly HappierSelectionActionBarAction[];
   collapse: HappierSelectionActionBarProps['collapse'];
   dismiss: HappierSelectionActionBarProps['dismiss'];
@@ -271,6 +280,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       selectAll: props.selectAll,
       status: props.status,
       statusTestID: props.statusTestID,
+      progress: props.progress,
       actions: props.actions,
       collapse: props.collapse,
       dismiss: props.dismiss,
@@ -596,6 +606,17 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             {dismissFace}
           </HappierPressable>
           )) : null}
+          {typeof presented.progress === 'number' ? (
+            // Decorative hairline along the bottom edge, inset past the corners; it steps with each update (scaleX
+            // only, no transition), so reduced motion needs nothing extra.
+            <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+              testID={props.testID ? `${props.testID}:progress` : undefined}
+              style={{ position: 'absolute', left: geometry.radius, right: geometry.radius, bottom: 1, height: 2, borderRadius: 1, overflow: 'hidden' }}>
+              <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: foreground, opacity: PROGRESS_TRACK_OPACITY }} />
+              <View style={{ width: '100%', height: '100%', backgroundColor: foreground, transformOrigin: 'left',
+                transform: [{ scaleX: Math.max(0, Math.min(1, presented.progress)) }] }} />
+            </View>
+          ) : null}
         </HappierMaterialSurface>
       </Animated.View>
     </View>

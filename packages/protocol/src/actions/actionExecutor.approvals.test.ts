@@ -1996,17 +1996,17 @@ describe('createActionExecutor (approvals)', () => {
       approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'attention-approval' }; },
       approvalsGet: async () => request,
       approvalsUpdate: async ({ request: value }) => { request = value; return { ok: true }; },
-      sessionAttentionSet: async ({ sessionId, request: value }) => {
+      sessionAttentionSet: async ({ sessionIds, request: value }) => {
         if (typeof value.standing === 'boolean') standing = value.standing;
-        return { standing: { sessionId, standing, updatedAt: 10 } };
+        return { results: sessionIds.map(sessionId => ({ sessionId, ok: true as const, result: { standing: { sessionId, standing, updatedAt: 10 } } })) };
       },
     });
 
-    expect(await executor.execute('session.attention.set', { sessionId: 's1', standing: false }, {
+    expect(await executor.execute('session.attention.set', { sessionIds: ['s1'], standing: false }, {
       surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
     })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'attention-approval' } });
     expect(request).toMatchObject({ status: 'open', actionId: 'session.attention.set',
-      actionArgs: { sessionId: 's1', standing: false } });
+      actionArgs: { sessionIds: ['s1'], standing: false } });
     expect(standing).toBe(true);
 
     expect(await executor.execute('approval.request.decide', {
@@ -4981,8 +4981,8 @@ describe('createActionExecutor (approvals)', () => {
 
   it('captures the trusted creation context as the stored decider requirement and honors explicit Deny', async () => {
     let stored: ApprovalRequest | undefined;
-    const sessionAttentionSet = vi.fn(async ({ sessionId, request }: Parameters<NonNullable<ActionExecutorDeps['sessionAttentionSet']>>[0]) =>
-      ({ standing: { sessionId, standing: request.standing, updatedAt: 10 } }));
+    const sessionAttentionSet = vi.fn(async ({ sessionIds, request }: Parameters<NonNullable<ActionExecutorDeps['sessionAttentionSet']>>[0]) =>
+      ({ results: sessionIds.map(sessionId => ({ sessionId, ok: true as const, result: { standing: { sessionId, standing: request.standing ?? false, updatedAt: 10 } } })) }));
     const owner = createExecutor({
       sessionAttentionSet,
       approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'person-only' }; },
@@ -4996,7 +4996,7 @@ describe('createActionExecutor (approvals)', () => {
 
     stored = undefined;
     const id = 'session.attention.set';
-    const input = { sessionId: 's1', standing: false };
+    const input = { sessionIds: ['s1'], standing: false };
     const context = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
       approvalDeciderRequirement: 'person' } as const;
     await expect(owner.execute(id, input, { ...context, actionsSettings: ActionsSettingsV1Schema.parse({

@@ -9,6 +9,7 @@ import { CurrentCursorResponseSchema} from '@happier-dev/protocol/changes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SESSION_ATTENTION_CHANGED } from '@happier-dev/protocol/sessions/organization/standings';
 import { SetSessionPinRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SessionOrganizationBatchRequestV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, createSessionListRenderableSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { executeSessionTriage } from '@/components/sessions/actions/sessionTriage';
@@ -33,6 +34,14 @@ installDisconnectedServerSocketBoundary(socket => {
 });
 
 const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+const BATCH_PATH = '/v2/session-organization/batch';
+/** The batch route's answer for the one `bot` Session: acknowledged, or refused as its own entry. */
+function batchReply(result: unknown, refusal?: Readonly<{ error: string }>): Response {
+    return Response.json({ results: [refusal ? { sessionId: 'bot', ok: false, ...refusal } : { sessionId: 'bot', ok: true, result }] });
+}
+function batchOpRequest(init: RequestInit): unknown {
+    return SessionOrganizationBatchRequestV1Schema.parse(JSON.parse(String(init.body))).op.request;
+}
 const initialPin = { sessionId: 'bot', sortKey: 'a', pinnedAt: 1, listPinned: true, railPinned: false };
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
@@ -51,10 +60,12 @@ describe('default UI session.organization.pin.set transport', () => {
                 const path = new URL(String(url)).pathname;
                 if (init?.method && init.method !== 'GET' && path.startsWith('/v2/session-organization/')) {
                     if (answerWrite) return answerWrite(path, init);
-                    if (path !== '/v2/session-organization/pins/bot' || init.method !== 'PUT') throw new Error('Unexpected organization write target');
-                    const request = SetSessionPinRequestSchema.parse(JSON.parse(String(init.body)));
+                    if (path !== '/v2/session-organization/batch' || init.method !== 'POST') throw new Error('Unexpected organization write target');
+                    const { sessionIds, op } = SessionOrganizationBatchRequestV1Schema.parse(JSON.parse(String(init.body)));
+                    if (op.kind !== 'pin' || sessionIds.join() !== 'bot') throw new Error('Unexpected organization batch');
+                    const request = SetSessionPinRequestSchema.parse(op.request);
                     writes.push(request);
-                    return Response.json({ pin: { ...initialPin, railPinned: request.pinned } });
+                    return batchReply({ pin: { ...initialPin, railPinned: request.pinned } });
                 }
                 if (path === '/health') return Response.json({ status: 'ok' });
                 if (path === '/v1/features') return Response.json(features);
@@ -88,13 +99,13 @@ describe('default UI session.organization.pin.set transport', () => {
         const organizationServerId = resolveServerProfileScopeIdForIdentifier(serverId);
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui' as const, serverId };
-        const ordinary = await executor.execute('session.organization.pin.set', { sessionId: 'ordinary', surface: 'rail', pinned: true }, context);
+        const ordinary = await executor.execute('session.organization.pin.set', { sessionIds: ['ordinary'], surface: 'rail', pinned: true }, context);
         expect(ordinary, JSON.stringify(ordinary)).toMatchObject({ ok: false, errorCode: 'session_not_bot' });
         expect(writes).toEqual([]);
 
-        const result = await executor.execute('session.organization.pin.set', { sessionId: 'bot', surface: 'rail', pinned: true }, context);
+        const result = await executor.execute('session.organization.pin.set', { sessionIds: ['bot'], surface: 'rail', pinned: true }, context);
         const pin = { ...initialPin, railPinned: true };
-        expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { pin } });
+        expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { results: [{ sessionId: 'bot', ok: true, result: { pin } }] } });
         expect(writes).toEqual([{ pinned: true, surface: 'rail' }]);
         expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey(organizationServerId, 'bot')]).toEqual(pin);
     });
@@ -106,8 +117,8 @@ describe('default UI session.organization.pin.set transport', () => {
         const issued = createDeferred<void>();
         const answer = createDeferred<Response>();
         answerWrite = async (path, init) => {
-            expect(path).toBe('/v2/session-organization/attention-standings/bot');
-            writes.push(JSON.parse(String(init.body)));
+            expect(path).toBe(BATCH_PATH);
+            writes.push(batchOpRequest(init));
             issued.resolve();
             return answer.promise;
         };
@@ -123,12 +134,13 @@ describe('default UI session.organization.pin.set transport', () => {
         const readStanding = () => storage.getState().sessionOrganizationAttentionStandingsBySessionKey[key];
         expect(readStanding()).toMatchObject({ remindAt: 20_000 });
         const standing = { sessionId: 'bot', standing: false, remindAt: 21_000, updatedAt: 2 };
-        answer.resolve(Response.json({ standing }));
+        answer.resolve(batchReply({ standing }));
         expect((await pending)[0]?.result).toMatchObject({ ok: true, result: { standing } });
         expect(readStanding()).toEqual(standing);
         expect(writes).toEqual([{ remindAt: 20_000, expectedAgentStateVersion: 7 }]);
 
-        answerWrite = async () => Response.json({ error: SESSION_ATTENTION_CHANGED }, { status: 409 });
+        // A refused Session is its own batch entry; the batch call itself succeeds.
+        answerWrite = async () => batchReply(null, { error: SESSION_ATTENTION_CHANGED });
         expect((await snooze(30_000, 7))[0]?.result).toMatchObject({ ok: false, errorCode: SESSION_ATTENTION_CHANGED });
         expect(readStanding()).toEqual(standing);
     });
@@ -136,16 +148,16 @@ describe('default UI session.organization.pin.set transport', () => {
     it('settles same-page tag assignment through the real UI Action and scoped store', async () => {
         const serverId = connection!.home.id;
         answerWrite = async (path, init) => {
-            expect(path).toBe('/v2/session-organization/tag-assignments/bot');
+            expect(path).toBe(BATCH_PATH);
             const { SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
-            const body = SetSessionTagAssignmentsRequestSchema.parse(JSON.parse(String(init.body)));
+            const body = SetSessionTagAssignmentsRequestSchema.parse(batchOpRequest(init));
             writes.push(body);
-            return Response.json(SetSessionTagAssignmentsResponseSchema.parse({ sessionId: 'bot', tagIds: body.tagIds }));
+            return batchReply(SetSessionTagAssignmentsResponseSchema.parse({ sessionId: 'bot', tagIds: body.tagIds }));
         };
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-        expect(await createDefaultActionExecutor().execute('session.tags.set', { sessionId: 'bot', tagIds: ['tag'] }, {
+        expect(await createDefaultActionExecutor().execute('session.tags.set', { sessionIds: ['bot'], tagIds: ['tag'] }, {
             surface: 'ui', serverId,
-        })).toEqual({ ok: true, result: { sessionId: 'bot', tagIds: ['tag'] } });
+        })).toEqual({ ok: true, result: { results: [{ sessionId: 'bot', ok: true, result: { sessionId: 'bot', tagIds: ['tag'] } }] } });
         const key = buildSessionOrganizationSessionKey(resolveServerProfileScopeIdForIdentifier(serverId), 'bot');
         expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[key]).toEqual({ sessionId: 'bot', tagIds: ['tag'] });
         expect(writes).toEqual([{ tagIds: ['tag'] }]);
@@ -198,32 +210,32 @@ describe('default UI session.organization.pin.set transport', () => {
     });
 
     it.each([
-        { actionId: 'session.organization.pin.set', input: { sessionId: 'bot', surface: 'rail', pinned: true },
-            path: '/v2/session-organization/pins/bot', reply: { pin: { ...initialPin, railPinned: true } },
-            result: { pin: { ...initialPin, railPinned: true } }, field: 'sessionOrganizationPinsBySessionKey',
-            stored: { ...initialPin, railPinned: true }, disposition: 'committed' },
-        { actionId: 'session.organization.pin.set', input: { sessionId: 'bot', surface: 'rail', pinned: true },
-            path: '/v2/session-organization/pins/bot', reply: { error: 'session-pin-limit-exceeded' },
-            result: null, field: 'sessionOrganizationPinsBySessionKey', stored: initialPin, disposition: 'refused' },
-        { actionId: 'session.attention.set', input: { sessionId: 'bot', standing: true },
-            path: '/v2/session-organization/attention-standings/bot',
-            reply: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } },
-            result: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } },
+        { actionId: 'session.organization.pin.set', input: { sessionIds: ['bot'], surface: 'rail', pinned: true },
+            reply: { pin: { ...initialPin, railPinned: true } }, refusal: undefined,
+            result: { results: [{ sessionId: 'bot', ok: true, result: { pin: { ...initialPin, railPinned: true } } }] },
+            field: 'sessionOrganizationPinsBySessionKey', stored: { ...initialPin, railPinned: true }, disposition: 'committed' },
+        { actionId: 'session.organization.pin.set', input: { sessionIds: ['bot'], surface: 'rail', pinned: true },
+            reply: null, refusal: { error: 'session-pin-limit-exceeded' },
+            result: { results: [{ sessionId: 'bot', ok: false, error: 'session-pin-limit-exceeded' }] },
+            field: 'sessionOrganizationPinsBySessionKey', stored: initialPin, disposition: 'refused' },
+        { actionId: 'session.attention.set', input: { sessionIds: ['bot'], standing: true },
+            reply: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } }, refusal: undefined,
+            result: { results: [{ sessionId: 'bot', ok: true, result: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } } }] },
             field: 'sessionOrganizationAttentionStandingsBySessionKey', stored: { sessionId: 'bot', standing: true, updatedAt: 2 }, disposition: 'committed' },
-        { actionId: 'session.section.set', input: { sessionId: 'bot', sectionId: 'section' },
-            path: '/v2/session-organization/folder-assignments/bot', reply: { sessionId: 'bot', folderId: 'section' },
-            result: { sessionId: 'bot', sectionId: 'section', previousSectionId: 'previous-section' },
+        { actionId: 'session.section.set', input: { sessionIds: ['bot'], sectionId: 'section' },
+            reply: { sessionId: 'bot', folderId: 'section' }, refusal: undefined,
+            result: { results: [{ sessionId: 'bot', ok: true, sectionId: 'section', previousSectionId: 'previous-section' }] },
             field: 'sessionOrganizationFolderAssignmentsBySessionKey', stored: { sessionId: 'bot', folderId: 'section' }, disposition: 'committed' },
-        { actionId: 'session.tags.set', input: { sessionId: 'bot', tagIds: [] },
-            path: '/v2/session-organization/tag-assignments/bot', reply: { sessionId: 'bot', tagIds: [] },
-            result: { sessionId: 'bot', tagIds: [] }, field: 'sessionOrganizationTagAssignmentsBySessionKey',
-            stored: { sessionId: 'bot', tagIds: [] }, disposition: 'committed' },
-    ] as const)('settles mounted $actionId truthfully after navigating away ($disposition)', async testCase => {
+        { actionId: 'session.tags.set', input: { sessionIds: ['bot'], tagIds: [] },
+            reply: { sessionId: 'bot', tagIds: [] }, refusal: undefined,
+            result: { results: [{ sessionId: 'bot', ok: true, result: { sessionId: 'bot', tagIds: [] } }] },
+            field: 'sessionOrganizationTagAssignmentsBySessionKey', stored: { sessionId: 'bot', tagIds: [] }, disposition: 'committed' },
+] as const)('settles mounted $actionId truthfully after navigating away ($disposition)', async testCase => {
         const issued = createDeferred<AbortSignal | null | undefined>();
         const response = createDeferred<Response>();
         answerWrite = async (path, init) => {
-            expect(path).toBe(testCase.path);
-            writes.push(JSON.parse(String(init.body)));
+            expect(path).toBe(BATCH_PATH);
+            writes.push(batchOpRequest(init));
             issued.resolve(init.signal);
             const reply = await response.promise;
             // Fetch can reject after the server committed if its caller aborts before receiving the reply.
@@ -243,18 +255,18 @@ describe('default UI session.organization.pin.set transport', () => {
             })]);
             await mounted.unmount();
             const abortedOnNavigation = signal?.aborted;
-            response.resolve(Response.json(testCase.reply, { status: testCase.disposition === 'refused' ? 409 : 200 }));
+            response.resolve(batchReply(testCase.reply, testCase.refusal));
             const result = await pending;
+            // A refused Session settles as its own entry of the acknowledged batch.
             expect({ abortedOnNavigation, result }).toMatchObject({ abortedOnNavigation: false,
-                result: testCase.disposition === 'committed' ? { ok: true, result: testCase.result }
-                    : { ok: false, errorCode: 'action_failed' } });
+                result: { ok: true, result: testCase.result } });
             const key = buildSessionOrganizationSessionKey(organizationServerId, 'bot');
             expect(storage.getState()[testCase.field][key]).toEqual(testCase.stored);
-            expect(await author.execute('session.organization.pin.set', { sessionId: 'bot', surface: 'rail', pinned: false }))
+            expect(await author.execute('session.organization.pin.set', { sessionIds: ['bot'], surface: 'rail', pinned: false }))
                 .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
             expect(writes).toHaveLength(1);
         } finally {
-            response.resolve(Response.json({ pin: initialPin }));
+            response.resolve(batchReply({ pin: initialPin }));
             await pending;
         }
     });

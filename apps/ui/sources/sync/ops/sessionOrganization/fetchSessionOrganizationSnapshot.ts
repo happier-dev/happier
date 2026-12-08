@@ -6,6 +6,7 @@ import { getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } fro
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { UiSessionOrganizationSnapshot } from '@/sync/domains/session/organization';
 import type { SessionOrganizationSnapshotRequest } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { openSessionOrganizationSnapshotDisplayEnvelopes } from './sessionOrganizationDisplayEnvelope';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
@@ -23,6 +24,16 @@ export async function fetchAndApplySessionOrganizationSnapshot(params: Readonly<
     /** Runs only after a real response was admitted for the still-current Account. */
     onSnapshotReceived?: () => void;
 }>): Promise<UiSessionOrganizationSnapshot | null> {
+    const chunks = splitScopedAssignmentRequest(params.request);
+    if (chunks) {
+        // One batch write can name more Sessions than one scoped snapshot admits; each chunk applies its own rows.
+        let last: UiSessionOrganizationSnapshot | null = null;
+        for (const request of chunks) {
+            last = await fetchAndApplySessionOrganizationSnapshot({ ...params, request });
+            if (!last) return null;
+        }
+        return last;
+    }
     // A Home wake advances the read revision, so demand after a change never joins an older read.
     const key = JSON.stringify([resolveServerProfileScopeIdForIdentifier(params.serverId),
         resolveAuthCredentialsScopeKey(params.credentials), readHomeAccountReadRevision(params.serverId), buildSessionOrganizationSnapshotQuery(params.request)]);
@@ -39,6 +50,23 @@ export async function fetchAndApplySessionOrganizationSnapshot(params: Readonly<
         params.onSnapshotReceived?.();
     }
     return snapshot;
+}
+
+/** Chunks of one scoped request over the protocol's id cap; definitions are read with the first chunk only. */
+function splitScopedAssignmentRequest(
+    request: Partial<SessionOrganizationSnapshotRequest> | undefined,
+): Partial<SessionOrganizationSnapshotRequest>[] | null {
+    const sessionIds = request?.assignmentSessionIds ?? [];
+    if (sessionIds.length <= SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) return null;
+    const chunks: Partial<SessionOrganizationSnapshotRequest>[] = [];
+    for (let index = 0; index < sessionIds.length; index += SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) {
+        const assignmentSessionIds = sessionIds.slice(index, index + SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS);
+        chunks.push(index === 0 ? { ...request, assignmentSessionIds } : {
+            ...request, assignmentSessionIds, includeFolders: false, includeTags: false, includeLabels: false,
+            folderIds: [], tagIds: [], orderScopes: [],
+        });
+    }
+    return chunks;
 }
 
 export async function ensureSessionOrganizationReminderInventory(

@@ -194,6 +194,8 @@ export const ActionServerTransportSchema = lazyZodSchema(() => z.strictObject({
   })),
   /** Host-prepared content may have a distinct closed HTTP grammar. Never serialized. */
   inputSchema: z.optional(ZodSchemaLike),
+  /** `{ sessionIds, ...request }` binds to the organization batch body `{ sessionIds, op: { kind, request } }`. */
+  sessionBatchOp: z.optional(z.enum(['pin', 'attentionStanding', 'tags', 'folder'])),
 }));
 export type ActionServerTransport = z.infer<typeof ActionServerTransportSchema>;
 

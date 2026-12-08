@@ -26,7 +26,7 @@ export async function fileReviewSessionInNewSection(
     // An approval request is not an executed create. Let the host settle it before dependent work.
     if (isPluginActionApprovalRequestCreated(created)) return created;
     const assignment = await actions.execute('session.section.set', {
-        sessionId, sectionId: created.section.sectionId,
+        sessionIds: [sessionId], sectionId: created.section.sectionId,
     }, options);
     if (isPluginActionApprovalRequestCreated(assignment)) return assignment;
     return { sections: listed.sections, section: created.section, assignment };

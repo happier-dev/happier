@@ -8,7 +8,7 @@ import { encodeReviewedActionChildHttpProofV1, decodeReviewedActionChildHttpProo
 import { isExternalActionAuthorizationBoundToEnvelope } from './externalActionExecutionAuthorization.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionTargetV1 } from './externalActionApi.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from './externalActionApi.js';
-import { projectExternalActionTerminalSessionBindingV1 } from './externalActionApi.js';
+import { projectExternalActionTerminalSessionBindingV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionSessionBatchBodyBoundV1 } from './externalActionApi.js';
 import { WorkspaceSyncSourceContextV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '../rpc/socket.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
@@ -1040,4 +1040,33 @@ it.each(['plain', 'e2ee'] as const)('binds exact contributedActionId on %s actio
   expect(ExternalActionExecutionAuthorizationV1Schema.safeParse({
     v: 1, token: 'proof', binding: { ...baseBinding, actionId: 'session.message.send', contributedActionId },
   }).success).toBe(false);
+});
+
+it.each(['plain', 'e2ee'] as const)('binds a Session-list Action to its exact sorted Session set in the %s envelope', mode => {
+  const actionId = 'session.organization.pin.set';
+  const target = { kind: 'machine', machineId: 'controller' } as const;
+  const input = { sessionIds: ['session-b', 'session-a'], pinned: true };
+  const envelope = mode === 'plain' ? { v: 1, requestId: 'pin-batch', target, input } as const
+    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: { serverIdentityId: 'srv_home', accountId: 'actor', actionId, requestId: 'pin-batch', target,
+        authentication: { kind: 'account', tokenEpoch: 1 } }, input,
+      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
+  if (envelope.v === 2) expect(envelope.sessionIds).toEqual(['session-a', 'session-b']);
+  expect(projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId, envelope })).toEqual({ sessionIds: ['session-a', 'session-b'] });
+  const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'proof', binding: {
+    accountId: 'actor', custodianAccountId: 'actor', authentication: { kind: 'account', tokenEpoch: 1 },
+    serverIdentityId: 'srv_home', machineId: target.machineId, installationId: 'installation', actionId,
+    requestId: envelope.requestId, target, accountEncryptionMode: mode,
+    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionIds: ['session-a', 'session-b'],
+  } }).binding;
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, { actionId, machineId: target.machineId, envelope })).toBe(true);
+  for (const sessionIds of [['session-a', 'session-c'], ['session-a'], undefined]) {
+    const { sessionIds: _bound, ...rest } = binding;
+    expect(isExternalActionAuthorizationBoundToEnvelope(sessionIds ? { ...rest, sessionIds } : rest,
+      { actionId, machineId: target.machineId, envelope })).toBe(false);
+  }
+  expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-b', 'session-a'], op: { kind: 'pin', request: { pinned: true } } })).toBe(true);
+  expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-a', 'session-c'], op: { kind: 'pin', request: { pinned: true } } })).toBe(false);
+  expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-a'], op: { kind: 'pin', request: { pinned: true } } })).toBe(false);
 });

@@ -13,7 +13,7 @@ import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/instal
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { z } from 'zod/mini';
 import { agentEventLocalIdAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import type { SessionMessageAttentionImpact, SessionStoredMessageContent, V2SessionByIdResponse, V2SessionListResponse, SessionLookupByTagsResponseV2, SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionMetadataInactiveModelIntentPatchV1, SessionMetadataTuplePatchV1, SessionOrganizationPlacementV1, SessionTurnsProjectionV1, SessionListQueryV1, SessionListQueryResponseV1, SessionListUnavailableQueryV1, SessionAttentionSetResultV1, SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '@happier-dev/protocol';
+import type { SessionMessageAttentionImpact, SessionStoredMessageContent, V2SessionByIdResponse, V2SessionListResponse, SessionLookupByTagsResponseV2, SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionMetadataInactiveModelIntentPatchV1, SessionMetadataTuplePatchV1, SessionOrganizationPlacementV1, SessionTurnsProjectionV1, SessionListQueryV1, SessionListQueryResponseV1, SessionListUnavailableQueryV1, SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfaceItemReferenceInputV1Schema, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -33,9 +33,9 @@ import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import { SessionAttentionSetResultV1Schema, buildSessionAttentionStandingHttpPath } from '@happier-dev/protocol/sessions/organization/attentionAction';
-import { SetSessionPinRequestSchema, SetSessionPinResponseSchema, type SetSessionPinRequest, type SetSessionPinResponse } from '@happier-dev/protocol/sessions/organization/mutations';
-import { buildSessionOrganizationPinHttpPathV1 } from '@happier-dev/protocol/sessions/organization/pins';
+import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingMetadataPatchV1, SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams';
@@ -59,43 +59,39 @@ import { SessionDetailInvalidResponseError } from './sessionDetailInvalidRespons
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
 
-/** Personal pin writes use the Account HTTP owner, without waking a Session host. */
-export async function setSessionOrganizationPin(params: Readonly<{
+/**
+ * Personal organization writes (pin, attention standing) use the Account HTTP owner, without waking
+ * a Session host. The Action row's transport binds the one batch route; each Session keeps its own
+ * result, so only route-level refusals become a failure here.
+ */
+export async function applySessionOrganizationBatch(params: Readonly<{
   token: string;
-  sessionId: string;
-  request: SetSessionPinRequest;
+  actionId: 'session.organization.pin.set' | 'session.attention.set';
+  input: Readonly<Record<string, unknown>> & Readonly<{ sessionIds: readonly string[] }>;
   signal?: AbortSignal;
-  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'PUT'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
-}>): Promise<SetSessionPinResponse | ActionCredentialScopeDeniedFailureV1 | Readonly<{
-  ok: false; errorCode: 'session_not_found' | 'session_pin_limit_exceeded' | 'unsupported_action'; error: string;
+  resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
+}>): Promise<SessionOrganizationBatchResponseV1 | ActionCredentialScopeDeniedFailureV1 | Readonly<{
+  ok: false; errorCode: 'unsupported_action'; error: string;
 }>> {
-  const path = buildSessionOrganizationPinHttpPathV1(params.sessionId);
-  const body = SetSessionPinRequestSchema.parse(params.request);
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'PUT', path, body })
+  const spec = getActionSpec(params.actionId);
+  const { method, path, body } = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema, input: params.input });
+  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method, path, body })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-  const response = await axios.put(`${resolveServerHttpBaseUrl()}${path}`, body, {
+  const response = await axios.request({ method, url: `${resolveServerHttpBaseUrl()}${path}`, data: body,
     headers: { ...authorizationHeaders, 'Content-Type': 'application/json' },
     ...(params.signal ? { signal: params.signal } : {}),
     timeout: configuration.sessionControlHttpTimeoutMs,
     validateStatus: () => true,
   });
-  const payload: unknown = response.data;
-  const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, payload);
+  const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
   if (scopeDenial) return scopeDenial;
-  const error = payload !== null && typeof payload === 'object' && 'error' in payload ? payload.error : undefined;
-  if (response.status === 404) {
-    const errorCode = error === 'Session not found' ? 'session_not_found' : 'unsupported_action';
-    return { ok: false, errorCode, error: errorCode };
-  }
-  if (response.status === 409 && error === 'session-pin-limit-exceeded') {
-    return { ok: false, errorCode: 'session_pin_limit_exceeded', error: 'session_pin_limit_exceeded' };
-  }
+  if (response.status === 404) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  const result = SetSessionPinResponseSchema.safeParse(response.data);
-  if (!result.success) throw new Error('Unexpected Session pin response shape');
-  return result.data;
+  const result = readSessionOrganizationBatchResponseV1(params.input.sessionIds, response.data);
+  if (!result) throw new Error('Unexpected Session organization batch response shape');
+  return result;
 }
 
 export async function setSessionManager(params: SessionManagerSetActionInputV1 & Readonly<{
@@ -132,37 +128,6 @@ export async function setSessionManager(params: SessionManagerSetActionInputV1 &
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
   throw new Error('Unexpected manager response shape');
-}
-/**
- * `session.attention.set` (ORC R-10) over the existing attention-standing route. The server route is
- * the only writer; a 404 is the route's own "session not found", anything else unexpected throws.
- */
-export async function setSessionAttentionStanding(params: Readonly<{
-  token: string;
-  sessionId: string;
-  request: Readonly<{ standing?: boolean | null; remindAt?: number | null }>;
-  signal?: AbortSignal;
-  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'PUT'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
-}>): Promise<SessionAttentionSetResultV1 | ActionCredentialScopeDeniedFailureV1 | Readonly<{ ok: false; errorCode: 'session_not_found'; error: 'session_not_found' }>> {
-  const path = buildSessionAttentionStandingHttpPath(params.sessionId);
-  const body = params.request;
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'PUT', path, body })
-    ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
-  if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-  const response = await axios.put(`${resolveServerHttpBaseUrl()}${path}`, body, {
-    headers: { ...authorizationHeaders, 'Content-Type': 'application/json' },
-    ...(params.signal ? { signal: params.signal } : {}),
-    timeout: configuration.sessionControlHttpTimeoutMs,
-    validateStatus: () => true,
-  });
-  const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
-  if (scopeDenial) return scopeDenial;
-  if (response.status === 404) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
-  if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
-  if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  const result = SessionAttentionSetResultV1Schema.safeParse(response.data);
-  if (!result.success) throw new Error('Unexpected attention standing response shape');
-  return result.data;
 }
 /** Opened-list consumers require full snapshots; compact wire rows have a separate type. */
 export type RawSessionListRow = RawSessionRecord;

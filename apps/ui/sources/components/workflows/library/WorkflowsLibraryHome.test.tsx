@@ -444,13 +444,13 @@ describe('workflow library page anatomy', () => {
                     entityFolderAssignments: assigned ? [{ entityKind: 'workflow', entityId: definitionId, folderId: assigned }] : [],
                 } }));
             }
-            if (url.pathname === `/v2/session-organization/folder-assignments/${definitionId}` && init?.method === 'PUT') {
+            if (url.pathname === '/v2/session-organization/batch' && init?.method === 'POST') {
                 const previousFolderId = assigned;
                 const body = JSON.parse(String(init.body));
-                expect(body).toEqual({ entityKind: 'workflow', folderId: 'delivery' });
-                assigned = body.folderId;
-                return Promise.resolve(Response.json({ entityKind: 'workflow', entityId: definitionId,
-                    folderId: assigned, previousFolderId }));
+                expect(body).toEqual({ sessionIds: [definitionId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'delivery' } } });
+                assigned = body.op.request.folderId;
+                return Promise.resolve(Response.json({ results: [{ sessionId: definitionId, ok: true, result: {
+                    entityKind: 'workflow', entityId: definitionId, folderId: assigned, previousFolderId } }] }));
             }
             return boundary.request(input, init);
         });

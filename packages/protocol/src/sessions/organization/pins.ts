@@ -31,8 +31,3 @@ export type SessionOrganizationPin = z.infer<typeof SessionOrganizationPinSchema
 export const SessionOrganizationPinStoredSchema = createStoredReadSchema(SessionOrganizationPinSchema);
 export const SessionOrganizationPinSurfaceSchema = lazyZodSchema(() => z.enum(['list', 'rail']));
 export type SessionOrganizationPinSurface = z.infer<typeof SessionOrganizationPinSurfaceSchema>;
-
-export const SESSION_ORGANIZATION_PIN_HTTP_PATH_V1 = '/v2/session-organization/pins/:sessionId';
-export function buildSessionOrganizationPinHttpPathV1(sessionId: string): string {
-  return SESSION_ORGANIZATION_PIN_HTTP_PATH_V1.replace(':sessionId', encodeURIComponent(sessionId));
-}

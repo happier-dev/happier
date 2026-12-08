@@ -17,6 +17,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
 import { SessionOrganizationFolderSchema, SessionSectionV1Schema } from '@happier-dev/protocol/sessions/organization/folders';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SessionOrganizationBatchRequestV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 
 /**
  * The CLI reaches the Home it is already bound to. It never chooses a Home from
@@ -63,11 +64,14 @@ describe('Home family CLI adapter', () => {
       return { folder };
     });
     let assignmentAcknowledged = true;
-    app.put('/v2/session-organization/folder-assignments/:sessionId', async request => {
-      const { sessionId } = request.params as { sessionId: string };
-      const { folderId } = request.body as { folderId: string | null };
-      if (folderId) assignments.set(sessionId, folderId); else assignments.delete(sessionId);
-      return assignmentAcknowledged ? { sessionId, folderId } : { uncertain: true };
+    app.post('/v2/session-organization/batch', async request => {
+      const { sessionIds, op } = SessionOrganizationBatchRequestV1Schema.parse(request.body);
+      if (op.kind !== 'folder') throw new Error(`Unexpected batch op ${op.kind}`);
+      const folderId = op.request.folderId;
+      for (const sessionId of sessionIds) if (folderId) assignments.set(sessionId, folderId); else assignments.delete(sessionId);
+      return assignmentAcknowledged
+        ? { results: sessionIds.map(sessionId => ({ sessionId, ok: true, result: { sessionId, folderId } })) }
+        : { uncertain: true };
     });
     app.delete('/v2/session-organization/folders/:folderId', async request => {
       const { folderId } = request.params as { folderId: string };
@@ -90,13 +94,13 @@ describe('Home family CLI adapter', () => {
       result: { section: { sectionId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } } } });
     expect(await executor.execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: { sections: [{ sectionId }] } });
     const displayReadsBeforeAssignment = requests.filter(request => request.path === '/v1/account/encryption').length;
-    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId }, context)).toMatchObject({ ok: true,
-      result: { sessionId: 'unloaded', sectionId, previousSectionId: null } });
-    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId: null }, context)).toMatchObject({ ok: true,
-      result: { sessionId: 'unloaded', sectionId: null, previousSectionId: sectionId } });
+    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: true,
+      result: { results: [{ sessionId: 'unloaded', ok: true, sectionId, previousSectionId: null }] } });
+    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId: null }, context)).toMatchObject({ ok: true,
+      result: { results: [{ sessionId: 'unloaded', ok: true, sectionId: null, previousSectionId: sectionId }] } });
     expect(requests.filter(request => request.path === '/v1/account/encryption')).toHaveLength(displayReadsBeforeAssignment);
     assignmentAcknowledged = false;
-    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
     expect(await executor.execute('session.sections.reorder', { sectionId, beforeSectionId: null }, context)).toMatchObject({ ok: true, result: { sectionId } });
     expect(await executor.execute('session.sections.delete', { sectionId }, context)).toMatchObject({ ok: true,
       result: { sectionId, removed: true, affectedAssignmentCount: 0 } });

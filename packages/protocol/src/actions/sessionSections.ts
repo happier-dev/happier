@@ -4,9 +4,10 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectSessionSectionV1, compareSessionSectionOrderV1, resolveSessionSectionCreatePlacementV1, SessionSectionV1Schema, SessionSectionDisplayV1Schema,
   type SessionFolderAssignment, type SessionOrganizationFolder, type SessionOrganizationOpenedDisplayStateV1 } from '../sessions/organization/folders.js';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderRequestSchema,
-  SetSessionFolderAssignmentRequestSchema, type CreateOrUpdateSessionOrganizationFolderRequest,
-  type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse,
-  type SetSessionFolderAssignmentResponse } from '../sessions/organization/mutations.js';
+  SetSessionFolderAssignmentResponseSchema, type CreateOrUpdateSessionOrganizationFolderRequest,
+  type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse } from '../sessions/organization/mutations.js';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchSessionIdsV1Schema,
+  readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { SessionOrganizationSnapshotRequestSchema, sessionOrganizationSnapshotRequestFromQueryV1,
   type SessionOrganizationSnapshotRequest } from '../sessions/organization/snapshot.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
@@ -25,11 +26,17 @@ export const SessionSectionsUpdateInputV1Schema = lazyZodSchema(() => z.strictOb
 }).check(z.refine(value => value.name !== undefined || value.icon !== undefined, 'Provide a name or icon')));
 export const SessionSectionsReorderInputV1Schema = lazyZodSchema(() => z.strictObject({ sectionId: id, beforeSectionId: z.nullable(id) }));
 export const SessionSectionSetInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ sessionId: id, sectionId: z.nullable(id) }),
+  z.strictObject({ sessionIds: SessionOrganizationBatchSessionIdsV1Schema, sectionId: z.nullable(id) }),
   z.strictObject({ entityKind: z.literal('workflow'), entityId: id, sectionId: z.nullable(id) }),
 ]));
+/** Each Session keeps request order and its own outcome; a refused Session never fails its siblings. */
+export const SessionSectionSetSessionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ sessionId: id, ok: z.literal(true), sectionId: z.nullable(id), previousSectionId: z.nullable(id) }),
+  z.strictObject({ sessionId: id, ok: z.literal(false), error: id }),
+]));
+export type SessionSectionSetSessionResultV1 = z.infer<typeof SessionSectionSetSessionResultV1Schema>;
 export const SessionSectionSetResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ sessionId: id, sectionId: z.nullable(id), previousSectionId: z.nullable(id) }),
+  z.strictObject({ results: z.array(SessionSectionSetSessionResultV1Schema) }),
   z.strictObject({ entityKind: z.literal('workflow'), entityId: id, sectionId: z.nullable(id), previousSectionId: z.nullable(id) }),
 ]));
 export const SessionSectionsListResultV1Schema = lazyZodSchema(() => z.strictObject({ sections: z.array(SessionSectionV1Schema) }));
@@ -74,7 +81,8 @@ export function readSessionSectionActionHttpPurposeV1(actionId: SessionSectionAc
     const assignment = actionId === 'session.section.set';
     const named = actionId === 'session.sections.update' || actionId === 'session.sections.archive';
     if (actionId === 'session.sections.delete' || value.includeFolders !== !assignment
-      || value.assignmentSessionIds.length !== (assignment ? 1 : 0) || value.folderIds.length !== (named ? 1 : 0)) return null;
+      || (assignment ? value.assignmentSessionIds.length === 0 : value.assignmentSessionIds.length !== 0)
+      || value.folderIds.length !== (named ? 1 : 0)) return null;
     return { sessionIds: value.assignmentSessionIds };
   }
   if (method === 'POST' && request.path === '/v2/session-organization/folders'
@@ -88,11 +96,13 @@ export function readSessionSectionActionHttpPurposeV1(actionId: SessionSectionAc
       && matchesRoute(parsed.data)
       && request.sessionRouteSessionId === undefined ? { sessionIds: [] } : null;
   }
-  if (actionId === 'session.section.set' && method === 'PUT' && request.sessionRouteSessionId) {
-    const parsed = SetSessionFolderAssignmentRequestSchema.safeParse(request.body);
-    const sessionId = request.sessionRouteSessionId;
-    return parsed.success && parsed.data.entityKind !== 'workflow' && request.path === `/v2/session-organization/folder-assignments/${encodeURIComponent(sessionId)}`
-      && matchesRoute({ sessionId, ...parsed.data }) ? { sessionIds: [sessionId] } : null;
+  if (actionId === 'session.section.set' && method === 'POST' && request.path === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1) {
+    const parsed = SessionOrganizationBatchRequestV1Schema.safeParse(request.body);
+    if (!parsed.success || parsed.data.op.kind !== 'folder' || parsed.data.op.request.entityKind === 'workflow') return null;
+    const { sessionIds, op } = parsed.data;
+    // The Home binds the route Session to the batch's first id; the proof binds the exact id set.
+    if (request.sessionRouteSessionId !== undefined && request.sessionRouteSessionId !== sessionIds[0]) return null;
+    return matchesRoute({ sessionIds, op }) ? { sessionIds } : null;
   }
   return null;
 }
@@ -107,7 +117,8 @@ export type SessionSectionActionPortV1 = Readonly<{
   }> | ActionExecuteFailure>;
   upsertFolder(request: CreateOrUpdateSessionOrganizationFolderRequest): Promise<SessionSectionFolderV1 | ActionExecuteFailure>;
   deleteFolder(request: DeleteSessionOrganizationFolderRequest): Promise<DeleteSessionOrganizationFolderResponse | ActionExecuteFailure>;
-  setAssignment(sessionId: string, folderId: string | null): Promise<SetSessionFolderAssignmentResponse | ActionExecuteFailure>;
+  /** One batch write for every named Session; the response answers each in request order. */
+  setAssignments(sessionIds: readonly string[], folderId: string | null): Promise<SessionOrganizationBatchResponseV1 | ActionExecuteFailure>;
   setWorkflowAssignment?(entityId: string, folderId: string | null): Promise<Readonly<{
     entityId: string; folderId: string | null; previousFolderId: string | null;
   }> | ActionExecuteFailure>;
@@ -142,17 +153,24 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
       return { entityKind: parsed.entityKind, entityId: result.entityId, sectionId: result.folderId,
         previousSectionId: result.previousFolderId };
     }
-    const { sessionId, sectionId } = parsed;
-    const snapshot = await port.readSnapshot({ includeFolders: false, includeTags: false, includeLabels: false, assignmentSessionIds: [sessionId] });
+    const { sessionIds, sectionId } = parsed;
+    const snapshot = await port.readSnapshot({ includeFolders: false, includeTags: false, includeLabels: false, assignmentSessionIds: [...sessionIds] });
     if ('ok' in snapshot) return snapshot;
     // This is the admitted snapshot's captured inverse, not a transactional rollback.
     // Disclose it only after the same Session/destination acknowledges the commit.
-    const previousSectionId = snapshot.folderAssignments.find(row => row.sessionId === sessionId)?.folderId ?? null;
+    const previous = new Map(snapshot.folderAssignments.map(row => [row.sessionId, row.folderId]));
     await port.assertCurrent();
-    const result = await port.setAssignment(sessionId, sectionId);
-    if ('ok' in result) return result;
-    if (result.sessionId !== sessionId || result.folderId !== sectionId) return fail('outcome_unknown');
-    return { sessionId: result.sessionId, sectionId: result.folderId, previousSectionId };
+    const written = await port.setAssignments(sessionIds, sectionId);
+    if ('ok' in written) return written;
+    const response = readSessionOrganizationBatchResponseV1(sessionIds, written);
+    if (!response) return fail('outcome_unknown');
+    return { results: response.results.map(entry => {
+      if (!entry.ok) return { sessionId: entry.sessionId, ok: false as const, error: entry.error };
+      const result = SetSessionFolderAssignmentResponseSchema.safeParse(entry.result);
+      return result.success && result.data.sessionId === entry.sessionId && result.data.folderId === sectionId
+        ? { sessionId: entry.sessionId, ok: true as const, sectionId, previousSectionId: previous.get(entry.sessionId) ?? null }
+        : { sessionId: entry.sessionId, ok: false as const, error: 'outcome_unknown' };
+    }) };
   }
   if (actionId === 'session.sections.archive') {
     const { sectionId } = SessionSectionRefV1Schema.parse(input);

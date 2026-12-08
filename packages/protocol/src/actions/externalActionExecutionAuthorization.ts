@@ -45,6 +45,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
   projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
+  projectExternalActionSessionBatchEnvelopeOperandsV1,
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionEnvelopeV1,
@@ -88,6 +89,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       || !sameStrictJsonValue(binding.sessionPresetAcquisition ? { selection: binding.sessionPresetAcquisition.selection,
         controller: binding.sessionPresetAcquisition.controller } : undefined, input.envelope.sessionSpawnAdmission?.managedPresetAcquisition)) return false;
     const discussion = projectExternalActionDiscussionEnvelopeOperandsV1(input);
+    const sessionBatch = projectExternalActionSessionBatchEnvelopeOperandsV1(input);
     const contributedAction = projectExternalActionContributedActionEnvelopeV1(input);
     const expectedContributedActionId = contributedAction ? formatQualifiedPluginActionId(contributedAction) : undefined;
     return binding.actionId === input.actionId && binding.machineId === input.machineId
@@ -102,6 +104,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && (terminalSession !== undefined || binding.requestEnvelopeDigest === computeExternalActionRequestEnvelopeDigestV1(input.envelope))
       && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
+      && sameStrictJsonValue(binding.sessionIds, sessionBatch.sessionIds)
       && (metadataEnvironmentId === undefined || binding.environmentId === metadataEnvironmentId)
       && (input.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
         || binding.deploymentObservationReceiptId === projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1(input))

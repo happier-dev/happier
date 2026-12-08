@@ -143,8 +143,6 @@ export {
 } from './ordering.js';
 
 export {
-  SESSION_ORGANIZATION_PIN_HTTP_PATH_V1,
-  buildSessionOrganizationPinHttpPathV1,
   SessionOrganizationPinSchema,
   SessionOrganizationPinStoredSchema,
   SessionOrganizationPinSurfaceSchema,
@@ -163,14 +161,29 @@ export {
 
 export {
   SESSION_ATTENTION_SET_ACTION_ID,
-  SESSION_ATTENTION_STANDING_HTTP_PATH_V1,
   SessionAttentionSetInputV1Schema,
   SessionAttentionSetResultV1Schema,
-  buildSessionAttentionStandingHttpPath,
   resolveSessionAttentionStandingRequest,
   type SessionAttentionSetInputV1,
   type SessionAttentionSetResultV1,
 } from './attentionAction.js';
+
+export {
+  SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
+  SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1,
+  SessionOrganizationBatchErrorCodeV1Schema,
+  SessionOrganizationBatchOpV1Schema,
+  SessionOrganizationBatchRequestV1Schema,
+  SessionOrganizationBatchResponseV1Schema,
+  SessionOrganizationBatchSessionIdsV1Schema,
+  readSessionOrganizationBatchResponseV1,
+  type SessionOrganizationBatchErrorCodeV1,
+  type SessionOrganizationBatchOpKindV1,
+  type SessionOrganizationBatchOpV1,
+  type SessionOrganizationBatchRequestV1,
+  type SessionOrganizationBatchResponseV1,
+  type SessionOrganizationBatchResultV1,
+} from './batch.js';
 
 export {
   SessionOrganizationSnapshotRequestSchema,

@@ -1172,7 +1172,7 @@ describe('Voice Action reference catalog', () => {
     ['workflow.trigger.list', { workflow: 'builtin:review-and-converge' }],
     ['workflow.run.list', { targetSessionId: 'exact-session' }],
     ['session.read_state.set', { sessionId: 'exact-session', state: 'read' }],
-    ['session.attention.set', { sessionId: 'exact-session', standing: false }],
+    ['session.attention.set', { sessionIds: ['exact-session'], standing: false }],
     ['session.manager.set', { sessionId: 'exact-worker', managerSessionId: 'exact-manager', expectedManagerSessionId: null }],
   ] as const)('resolves generic Voice execution of %s without changing its exact operands', (actionId, input) => {
     const resolved = resolveVoiceActionExecution({ actionId, input });
@@ -1216,12 +1216,14 @@ describe('Voice Action reference catalog', () => {
       const serverId = await home.addHome({ name: 'Attention Home', serverUrl, accountId: 'account-a', currentAccount: true });
       const path = actionId === 'session.read_state.set'
         ? '/v2/sessions/exact-session/read-state'
-        : '/v2/session-organization/attention-standings/exact-session';
-      const method = actionId === 'session.read_state.set' ? 'POST' : 'PUT';
-      const body = actionId === 'session.read_state.set' ? { state: 'read' } : { standing: false };
-      home.answer(serverId, `${method} ${path}`, { body: actionId === 'session.read_state.set'
+        : '/v2/session-organization/batch';
+      const input = actionId === 'session.read_state.set'
+        ? { sessionId: 'exact-session', state: 'read' } : { sessionIds: ['exact-session'], standing: false };
+      const wireBody = actionId === 'session.read_state.set'
+        ? { state: 'read' } : { sessionIds: ['exact-session'], op: { kind: 'attentionStanding', request: { standing: false } } };
+      home.answer(serverId, `POST ${path}`, { body: actionId === 'session.read_state.set'
         ? { success: true, state: 'read', lastViewedSessionSeq: 7, didChange: true }
-        : { standing: { sessionId: 'exact-session', standing: false, updatedAt: 10 } } });
+        : { results: [{ sessionId: 'exact-session', ok: true, result: { standing: { sessionId: 'exact-session', standing: false, updatedAt: 10 } } }] } });
       const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
         credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
         request: (url, init) => home.request(url, init) });
@@ -1229,10 +1231,10 @@ describe('Voice Action reference catalog', () => {
         const handlers = createVoiceToolHandlers({ resolveSessionId: () => null });
         const handler = handlers.action_execute;
         expect(handler).toBeTypeOf('function');
-        const result = JSON.parse(await handler!({ actionId, input: { sessionId: 'exact-session', ...body } }, { serverId }));
+        const result = JSON.parse(await handler!({ actionId, input }, { serverId }));
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         const request = home.requests.find(request => request.path === path);
-        expect(request).toMatchObject({ serverId, input: body, token: connection.credentials.token });
+        expect(request).toMatchObject({ serverId, input: wireBody, token: connection.credentials.token });
         expect(getActionSpec(actionId).requiredAuthority).toBe('account_automation');
       } finally {
         await connection.dispose();

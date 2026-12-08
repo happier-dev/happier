@@ -157,16 +157,18 @@ test('files a review Session through typed public section Actions without replay
       return { section };
     }
     assert.equal(actionId, 'session.section.set');
-    const previousSectionId = assignments.get(input.sessionId) ?? null;
-    assignments.set(input.sessionId, input.sectionId);
-    return { ...input, previousSectionId };
+    return { results: input.sessionIds.map(sessionId => {
+      const previousSectionId = assignments.get(sessionId) ?? null;
+      assignments.set(sessionId, input.sectionId);
+      return { sessionId, ok: true, sectionId: input.sectionId, previousSectionId };
+    }) };
   } };
   const result = await example.fileReviewSessionInNewSection(actions, 'session-a', {
     name: 'Review', icon: 'checkmark-circle-outline',
   }, { signal: controller.signal });
   assert.deepEqual(result.sections, []);
   assert.equal(result.section.sectionId, 'review-section');
-  assert.deepEqual(result.assignment, { sessionId: 'session-a', sectionId: 'review-section', previousSectionId: null });
+  assert.deepEqual(result.assignment, { results: [{ sessionId: 'session-a', ok: true, sectionId: 'review-section', previousSectionId: null }] });
   assert.equal(assignments.get('session-a'), 'review-section');
   disposition = 'approval';
   assert.equal((await example.fileReviewSessionInNewSection(actions, 'session-b', { name: 'Deferred' },

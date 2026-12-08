@@ -449,7 +449,7 @@ describe('Home and Teams Action family', () => {
     expect(new Set(addresses).size).toBe(addresses.length);
   });
 
-  it('shares method and path only for the existing Session organization snapshot and upserts', () => {
+  it('shares method and path only for the Session organization snapshot, upserts and batch', () => {
     const byAddress = new Map<string, string[]>();
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       const transport = homeDomainActionTransportV1(actionId);
@@ -460,6 +460,7 @@ describe('Home and Teams Action family', () => {
     }
     expect(Object.fromEntries([...byAddress].filter(([, ids]) => ids.length > 1))).toEqual({
       'GET /v2/session-organization': ['session.sections.list', 'session.sections.archive', 'session.tags.list'],
+      'POST /v2/session-organization/batch': ['session.section.set', 'session.tags.set'],
       'POST /v2/session-organization/folders': ['session.sections.create', 'session.sections.update', 'session.sections.reorder'],
       'POST /v2/session-organization/tags': ['session.tags.create', 'session.tags.rename'],
     });
@@ -629,11 +630,9 @@ describe('Home and Teams Action family', () => {
    * and Team transactions are Account-placed; the shared transport family also
    * carries intents answered by Session or client owners.
    */
-  it('keeps organization mutations Session-placed and durable deletion Account-placed', () => {
-    const sessionMutations = new Set(['session.tags.set']);
+  it('keeps every organization mutation Account-placed, including the many-Session batch writes', () => {
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
-      expect(getActionSpec(actionId).executionPlacement, actionId)
-        .toBe(sessionMutations.has(actionId) ? 'session' : 'account');
+      expect(getActionSpec(actionId).executionPlacement, actionId).toBe('account');
     }
   });
 

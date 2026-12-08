@@ -24,6 +24,7 @@ import {
     plannedChangesAffectProfileCatalog,
     plannedChangesAffectUsageQuery,
     plannedChangesAffectUsageAccounting,
+    plannedSessionListRowMembershipFacets,
 } from './changesPlanner';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import type { HomeAccountChangeEvent } from './homeAccountChange';
@@ -1477,6 +1478,46 @@ describe('planSyncActionsFromChanges', () => {
             mode: 'snapshot',
             assignmentSessionIds: ['s-pin'],
         });
+    });
+
+    it('plans row reads with organization membership facets for pin and standing hints that name their Sessions', () => {
+        const planned = planSyncActionsFromChanges([
+            buildChange({
+                cursor: 1,
+                kind: 'account',
+                entityId: 'session-organization-pins',
+                hint: { sessionOrganization: true, scope: 'pins', sessionIds: ['s-pin'] },
+            }),
+            buildChange({
+                cursor: 2,
+                kind: 'account',
+                entityId: 'session-organization-attention-standings',
+                hint: { sessionOrganization: true, scope: 'attentionStandings', sessionIds: ['s-standing'] },
+            }),
+        ], { isSessionListMember: () => false });
+
+        expect(planned.invalidate.sessions).toBe(false);
+        expect(planned.sessionRowRefreshIds).toEqual(['s-pin', 's-standing']);
+        expect(planned.sessionOrganization).toMatchObject({ mode: 'snapshot', assignmentSessionIds: ['s-pin', 's-standing'] });
+        expect(plannedChangesAffectSessionListQuery(planned)).toBe('structural');
+        // Pins and standings move relevance, attention and pinned first-page membership.
+        expect(plannedSessionListRowMembershipFacets(planned)).toEqual({
+            attention: true, metadata: false, activity: false, organization: true,
+        });
+    });
+
+    it('keeps the session-list refresh for pin hints that do not name their Sessions', () => {
+        const planned = planSyncActionsFromChanges([
+            buildChange({
+                cursor: 1,
+                kind: 'account',
+                entityId: 'session-organization-pins',
+                hint: { sessionOrganization: true, scope: 'pins' },
+            }),
+        ], { isSessionListMember: () => true });
+
+        expect(planned.invalidate.sessions).toBe(true);
+        expect(planned.sessionRowRefreshIds).toEqual([]);
     });
 
     it('plans a session-list refresh for attention standing organization hints', () => {

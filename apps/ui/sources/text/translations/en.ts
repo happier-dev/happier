@@ -12045,24 +12045,12 @@ const enSessionsList = {
   selectionTagsPromptMessage: 'Separate tags with commas.',
   selectionTagsPlaceholder: 'tag-one, tag-two',
   selectionCancelA11yLabel: 'Cancel session selection',
-  selectionProgress: ({
-    completed,
-    total,
-  }: {
-    completed: number;
-    total: number;
-  }) => `${completed} of ${total} complete`,
+  selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed} of ${total}`,
   selectionCancelRunningA11yLabel: 'Cancel selected-session action',
-  selectionResult: ({
-    succeeded,
-    failed,
-    skipped,
-  }: {
-    succeeded: number;
-    failed: number;
-    skipped: number;
-  }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-  selectionDismissResultA11yLabel: 'Dismiss selected-session action result',
+  selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) =>
+      [action, ...[succeeded > 0 ? `${succeeded} done` : null, failed > 0 ? `${failed} failed` : null, skipped > 0 ? `${skipped} skipped` : null, cancelled > 0 ? `${cancelled} cancelled` : null].filter(Boolean)].join(' · '),
+  selectionStop: 'Stop',
+  selectionSelectFailed: 'Select failed',
   selectionConfirm: ({ action, count }: { action: string; count: number }) =>
     `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
   selectionConfirmA11yLabel: ({ action }: { action: string }) =>

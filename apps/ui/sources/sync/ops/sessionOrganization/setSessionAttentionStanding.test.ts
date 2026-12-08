@@ -8,12 +8,15 @@ import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organ
 import { act } from 'react-test-renderer';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { clearPendingNavigationState, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
-import { setSessionAttentionStanding } from './setSessionAttentionStanding';
+import { setSessionAttentionStandings } from './setSessionAttentionStanding';
 
 // HTTP is the boundary: response parsing, optimistic writes and reconciliation stay real.
 const transport = vi.fn<RuntimeFetch>();
+/** The batch route's answer for one Session's acknowledged standing. */
 function response(value: unknown): Response {
-    return new Response(JSON.stringify(SetSessionAttentionStandingResponseSchema.parse(value)), {
+    const result = SetSessionAttentionStandingResponseSchema.parse(value);
+    const sessionId = (result.standing as { sessionId: string } | null)?.sessionId ?? SESSION_ID;
+    return new Response(JSON.stringify({ results: [{ sessionId, ok: true, result }] }), {
         headers: { 'Content-Type': 'application/json' },
     });
 }
@@ -25,7 +28,7 @@ const SERVER_ID = 'server-standing-op';
 const SESSION_ID = 'session-standing-op';
 const SESSION_KEY = buildSessionOrganizationSessionKey(SERVER_ID, SESSION_ID);
 
-describe('setSessionAttentionStanding op', () => {
+describe('setSessionAttentionStandings op', () => {
     let previousState: ReturnType<typeof storage.getState>;
 
     beforeEach(() => {
@@ -44,8 +47,8 @@ describe('setSessionAttentionStanding op', () => {
         const otherHome = await renderHook(() => useSessionPendingAnswerToken({ serverId: 'another-home', sessionId: SESSION_ID }));
         const write = createDeferred<Response>();
         transport.mockReturnValueOnce(write.promise);
-        const settled = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
-            serverId: SERVER_ID, sessionId: SESSION_ID, standing: false });
+        const settled = setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint,
+            serverId: SERVER_ID, sessionIds: [SESSION_ID], standing: false });
         expect(token.getCurrent()).toBeNull();
         await act(async () => {
             write.resolve(response({ standing: { sessionId: SESSION_ID, standing: false, updatedAt: 2 } }));
@@ -56,28 +59,28 @@ describe('setSessionAttentionStanding op', () => {
         const offered = token.getCurrent();
         transport.mockRejectedValueOnce(new Error('offline'));
         await act(async () => {
-            await expect(setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
-                serverId: SERVER_ID, sessionId: SESSION_ID, standing: false })).rejects.toThrow('offline');
+            await expect(setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint,
+                serverId: SERVER_ID, sessionIds: [SESSION_ID], standing: false })).rejects.toThrow('offline');
         });
         expect(token.getCurrent()).toBe(offered);
         transport.mockResolvedValueOnce(response({ standing: { sessionId: SESSION_ID, standing: false, remindAt: 1000, updatedAt: 3 } }));
-        await act(async () => { await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
-            serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 1000 }); });
+        await act(async () => { await setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint,
+            serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 1000 }); });
         expect(token.getCurrent()).toBe(offered);
     });
 
     it('writes optimistically and then reconciles to the value the server stored', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         transport.mockResolvedValueOnce(response({
             standing: { sessionId: SESSION_ID, standing: true, updatedAt: 4242 },
         }));
 
-        await setSessionAttentionStanding({
+        await setSessionAttentionStandings({
             requestAtEndpoint,
             credentials,
             serverUrl,
             serverId: SERVER_ID,
-            sessionId: SESSION_ID,
+            sessionIds: [SESSION_ID],
             standing: true,
         });
 
@@ -86,9 +89,9 @@ describe('setSessionAttentionStanding op', () => {
             method: init?.method,
             request: JSON.parse(String(init?.body)),
         }))).toEqual([{
-            path: `/v2/session-organization/attention-standings/${SESSION_ID}`,
-            method: 'PUT',
-            request: { standing: true },
+            path: '/v2/session-organization/batch',
+            method: 'POST',
+            request: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { standing: true } } },
         }]);
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[SESSION_KEY])
             .toEqual({ sessionId: SESSION_ID, standing: true, updatedAt: 4242 });
@@ -96,7 +99,7 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     it('rolls the optimistic write back when the server rejects it', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         storage.getState().applySessionOrganizationSnapshot(SERVER_ID, {
             schemaVersion: 1,
             version: 1,
@@ -111,12 +114,12 @@ describe('setSessionAttentionStanding op', () => {
         });
         transport.mockRejectedValueOnce(new Error('offline'));
 
-        await expect(setSessionAttentionStanding({
+        await expect(setSessionAttentionStandings({
             requestAtEndpoint,
             credentials,
             serverUrl,
             serverId: SERVER_ID,
-            sessionId: SESSION_ID,
+            sessionIds: [SESSION_ID],
             standing: false,
         })).rejects.toThrow('offline');
 
@@ -128,15 +131,15 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     it('keeps the newer reminder when an older response settles last', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         const first = createDeferred<Response>();
         const second = createDeferred<Response>();
         transport
             .mockReturnValueOnce(first.promise)
             .mockReturnValueOnce(second.promise);
 
-        const older = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 2_000 });
-        const newer = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 5_000 });
+        const older = setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 2_000 });
+        const newer = setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 5_000 });
 
         second.resolve(response({ standing: { sessionId: SESSION_ID, standing: false, remindAt: 5_000, updatedAt: 9 } }));
         await newer;
@@ -148,7 +151,7 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     it('keeps another session\'s committed standing when a sibling mutation rolls back', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         const otherSessionId = 'session-standing-op-other';
         const otherKey = buildSessionOrganizationSessionKey(SERVER_ID, otherSessionId);
         const failing = createDeferred<Response>();
@@ -156,8 +159,8 @@ describe('setSessionAttentionStanding op', () => {
             .mockReturnValueOnce(failing.promise)
             .mockResolvedValueOnce(response({ standing: { sessionId: otherSessionId, standing: true, updatedAt: 7 } }));
 
-        const rejected = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, standing: true });
-        await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: otherSessionId, standing: true });
+        const rejected = setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], standing: true });
+        await setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [otherSessionId], standing: true });
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[otherKey])
             .toEqual({ sessionId: otherSessionId, standing: true, updatedAt: 7 });
 
@@ -172,14 +175,14 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     it('keeps a newer confirmed reminder when the older mutation for the same Session fails', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         const older = createDeferred<Response>();
         transport
             .mockReturnValueOnce(older.promise)
             .mockResolvedValueOnce(response({ standing: { sessionId: SESSION_ID, standing: false, remindAt: 5_000, updatedAt: 9 } }));
 
-        const rejected = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 2_000 });
-        await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 5_000 });
+        const rejected = setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 2_000 });
+        await setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 5_000 });
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[SESSION_KEY])
             .toMatchObject({ remindAt: 5_000 });
 
@@ -193,15 +196,15 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     it('changes only the reminder field when scheduling and clearing', async () => {
-        const { setSessionAttentionStanding } = await import('./setSessionAttentionStanding');
+        const { setSessionAttentionStandings } = await import('./setSessionAttentionStanding');
         transport
             .mockResolvedValueOnce(response({ standing: { sessionId: SESSION_ID, standing: true, remindAt: 2_000, updatedAt: 2 } }))
             .mockResolvedValueOnce(response({ standing: { sessionId: SESSION_ID, standing: true, updatedAt: 3 } }));
 
-        await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 2_000 });
-        await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: null });
+        await setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: 2_000 });
+        await setSessionAttentionStandings({ credentials, serverUrl, requestAtEndpoint, serverId: SERVER_ID, sessionIds: [SESSION_ID], remindAt: null });
 
-        expect(transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body))))
+        expect(transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).op.request))
             .toEqual([{ remindAt: 2_000 }, { remindAt: null }]);
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[SESSION_KEY])
             .toEqual({ sessionId: SESSION_ID, standing: true, updatedAt: 3 });

@@ -1,6 +1,7 @@
 import type { ActionId } from '../actionIds.js';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '../actionExecutionResult.js';
 import type { FollowRuleSetActionOutputV1 } from '../../sessions/follow/actions.js';
+import { readSessionOrganizationBatchResponseV1 } from '../../sessions/organization/batch.js';
 import { SessionCoordinatorEnableInputV1Schema, type SessionCoordinatorEnableInputV1,
   type SessionCoordinatorEnableResultV1, type SessionCoordinatorEffectV1 } from '../../sessions/follow/sessionCoordinatorActionsV1.js';
 
@@ -28,6 +29,11 @@ export async function executeSessionCoordinatorEnableV1(
             // The child executor already validates the rule response and its target.
             const output = result.result as FollowRuleSetActionOutputV1;
             effect = { ...identity, status: 'accepted', version: output.rule.version };
+          } else if (operation === 'pin') {
+            // The batch reports this Session's own refusal beside an ok envelope.
+            const entry = readSessionOrganizationBatchResponseV1([request.sessionId], result.result)?.results[0];
+            effect = entry?.ok ? { ...identity, status: 'accepted' }
+              : { ...identity, status: 'failed', errorCode: entry?.error ?? 'invalid_action_output' };
           } else effect = { ...identity, status: 'accepted' };
         }
       } catch (error) {
@@ -41,7 +47,7 @@ export async function executeSessionCoordinatorEnableV1(
   await perform('role', 'session.role.set', { sessionId: request.sessionId, roleId: request.roleId,
     ...(request.answersWorkerQuestions === undefined ? {} : { answersWorkerQuestions: request.answersWorkerQuestions }) });
   if (request.keep === 'list_pin') await perform('pin', 'session.organization.pin.set', {
-    sessionId: request.sessionId, pinned: true, surface: 'list',
+    sessionIds: [request.sessionId], pinned: true, surface: 'list',
   });
   if (request.managedBy) await perform('manager', 'session.manager.set', { sessionId: request.sessionId, ...request.managedBy });
   for (const suggestion of request.ruleSuggestions) await perform('rule', 'follow.set', {

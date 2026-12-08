@@ -698,11 +698,16 @@ export function planSyncActionsFromChanges(
                 for (const tagId of organizationHint?.deletedTagIds ?? []) organizationDeletedTagIds.add(tagId);
                 for (const scope of readOrganizationOrderScopes(change)) organizationOrderScopes.set(`${scope.scopeKind}:${scope.scopeKey}`, scope);
                 const hintScope = isRecord(change.hint) && typeof change.hint.scope === 'string' ? change.hint.scope : '';
-                // A standing change moves rows between the attention band and the rest of the
-                // list exactly the way a pin change moves them in and out of the pinned group,
-                // so the session list has to be re-read for both.
+                // Pins and standings move rows in and out of the pinned group and the attention
+                // band. A hint that names its Sessions re-reads those rows, which carry the Home's
+                // membership facts; pin order comes from the organization snapshot refreshed above.
                 if (hintScope === 'pins' || hintScope === 'attentionStandings') {
-                    invalidateSessions = true;
+                    const rowIds = readHintStringArray(change, 'sessionIds');
+                    if (rowIds.length > 0 && context?.isSessionListMember !== undefined) {
+                        for (const sessionId of rowIds) sessionRowRefreshIds.add(sessionId);
+                    } else {
+                        invalidateSessions = true;
+                    }
                 }
                 organizationIncludeFolders = organizationIncludeFolders || hintScope === 'folders' || hintScope === 'folderAssignments';
                 organizationIncludeTags = organizationIncludeTags || hintScope === 'tags' || hintScope === 'tagAssignments';
@@ -849,11 +854,16 @@ export function planSyncActionsFromChanges(
                 for (const tagId of organizationHint?.deletedTagIds ?? []) organizationDeletedTagIds.add(tagId);
                 for (const scope of readOrganizationOrderScopes(change)) organizationOrderScopes.set(`${scope.scopeKind}:${scope.scopeKey}`, scope);
                 const hintScope = isRecord(change.hint) && typeof change.hint.scope === 'string' ? change.hint.scope : '';
-                // A standing change moves rows between the attention band and the rest of the
-                // list exactly the way a pin change moves them in and out of the pinned group,
-                // so the session list has to be re-read for both.
+                // Pins and standings move rows in and out of the pinned group and the attention
+                // band. A hint that names its Sessions re-reads those rows, which carry the Home's
+                // membership facts; pin order comes from the organization snapshot refreshed above.
                 if (hintScope === 'pins' || hintScope === 'attentionStandings') {
-                    invalidateSessions = true;
+                    const rowIds = readHintStringArray(change, 'sessionIds');
+                    if (rowIds.length > 0 && context?.isSessionListMember !== undefined) {
+                        for (const sessionId of rowIds) sessionRowRefreshIds.add(sessionId);
+                    } else {
+                        invalidateSessions = true;
+                    }
                 }
                 organizationIncludeFolders = organizationIncludeFolders || hintScope === 'folders' || hintScope === 'folderAssignments';
                 organizationIncludeTags = organizationIncludeTags || hintScope === 'tags' || hintScope === 'tagAssignments';
@@ -1034,7 +1044,12 @@ export function plannedSessionListRowMembershipFacets(
     if (rowIds.size === 0) return null;
     let metadata = false;
     let activity = false;
+    let organization = false;
     for (const change of planned.changes) {
+        if (isRowLevelOrganizationChange(change)) {
+            organization = true;
+            continue;
+        }
         if (change.kind !== 'session' || !rowIds.has(change.entityId)) continue;
         // A hint-less row write names no input, so it may move any of them.
         if (!isRecord(change.hint)) {
@@ -1052,7 +1067,12 @@ export function plannedSessionListRowMembershipFacets(
     }
     // Every row-only hint (transcript, Agent state, readiness, read cursor, pending)
     // can change personal attention, so attention stays movable.
-    return { attention: true, metadata, activity };
+    return { attention: true, metadata, activity, organization };
+}
+
+function isRowLevelOrganizationChange(change: ApiChangeEntry): boolean {
+    const scope = readSessionOrganizationHint(change)?.scope;
+    return (scope === 'pins' || scope === 'attentionStandings') && readHintStringArray(change, 'sessionIds').length > 0;
 }
 
 const ROW_METADATA_HINT_KEYS: ReadonlySet<string> = new Set(['metadataVersion', 'sharedMetadataVersion']);

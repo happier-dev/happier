@@ -141,6 +141,7 @@ type AuthenticatedRouteRequest = Readonly<{
             allowScopedApiToken?: unknown;
             apiTokenSessionAction?: unknown;
             apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+            apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
             allowAccountDirectoryToken?: unknown;
             allowCommunityIndexPublisherToken?: unknown;
             allowLegacyHomeToken?: unknown;
@@ -157,6 +158,12 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 /** The incumbent static Session operation; query-selected semantics are admitted at this same boundary. */
 export function resolveApiTokenSessionActionForRoute(request: AuthenticatedRouteRequest): ActionId | undefined {
+    const byBodyOp = request.routeOptions?.config?.apiTokenSessionActionByBodyOp;
+    if (byBodyOp) {
+        // The batch body names its op; the op, never the route, selects the granted Action.
+        const kind = readRecord(readRecord(request.body)?.op)?.kind;
+        return typeof kind === 'string' && Object.hasOwn(byBodyOp, kind) ? byBodyOp[kind] : undefined;
+    }
     const action = request.routeOptions?.config?.apiTokenSessionAction;
     const mode = request.routeOptions?.config?.apiTokenSessionActionWhen;
     if (mode) {
@@ -178,7 +185,8 @@ export function isExternalActionSessionRoutePurposeAllowed(
     approvalDecisionAdmission?: ExternalActionApprovalDecisionAdmissionV1,
 ): boolean {
     const config = request.routeOptions?.config;
-    if (config?.apiTokenSessionAction === undefined && config?.apiTokenSessionActionWhen === undefined) return true;
+    if (config?.apiTokenSessionAction === undefined && config?.apiTokenSessionActionWhen === undefined
+        && config?.apiTokenSessionActionByBodyOp === undefined) return true;
     const actionId = resolveApiTokenSessionActionForRoute(request);
     if (actionId === 'session.message.send' && isExternalActionApprovalReplyPurpose({ actionId: effectActionId,
         method: request.method ?? '', path: request.url ?? '', body: request.body, admission: approvalDecisionAdmission })) return true;
@@ -249,6 +257,13 @@ export function readRestrictedCredentialRouteSessionIds(
     request: AuthenticatedRouteRequest,
     binding: Extract<RestrictedCredentialRouteBinding, { scope: 'session' }>,
 ): readonly string[] | null {
+    if (binding.session === 'body.sessionIds') {
+        // Every listed Session is an operand: a missing, empty or malformed list names none.
+        const listed = readRecord(request.body)?.sessionIds;
+        if (!Array.isArray(listed) || listed.length === 0
+            || !listed.every((id): id is string => typeof id === 'string' && id.length > 0)) return null;
+        return [...listed];
+    }
     const primary = readRestrictedCredentialRouteField(request, binding.session);
     if (typeof primary !== 'string' || primary.length === 0) return null;
     const sessionIds = [primary];

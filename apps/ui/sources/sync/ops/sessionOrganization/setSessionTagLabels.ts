@@ -1,3 +1,4 @@
+import { SessionOrganizationBatchResponseV1Schema, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     normalizeSessionTagLabels,
@@ -17,14 +18,25 @@ function findTagByLabel(tags: readonly UiSessionOrganizationTag[], label: string
     return tags.find((tag) => readSessionOrganizationTagLabel(tag) === label) ?? null;
 }
 
+/** `set` replaces the visible labels; `add` and `remove` change only the named ones on the Home. */
+export type SessionTagLabelMode = 'set' | 'add' | 'remove';
+
+/**
+ * Resolves the labels once for one Home, then writes one tag batch for every named Session. Each mode
+ * is one request that means the same thing for every Session: `add` and `remove` are deltas, and
+ * `set` adds the named labels and removes every other visible label, leaving unlabelled (private)
+ * assignments alone.
+ */
 export async function setSessionTagLabels(params: Readonly<{
     credentials: AuthCredentials;
     serverId: string;
     serverUrl?: string;
-    sessionId: string;
+    sessionIds: readonly string[];
     tags: readonly string[];
+    mode?: SessionTagLabelMode;
     executeAction?: SessionTagActionExecute;
-}>): Promise<void> {
+}>): Promise<SessionOrganizationBatchResponseV1> {
+    const mode = params.mode ?? 'set';
     const expectedAccountId = parseToken(params.credentials.token);
     const account = await captureLazyActionAccountContext(params.serverId);
     try {
@@ -44,7 +56,6 @@ export async function setSessionTagLabels(params: Readonly<{
                 includeFolders: false,
                 includeTags: true,
                 includeLabels: false,
-                assignmentSessionIds: [params.sessionId],
             },
         });
         account.assertCurrent();
@@ -60,6 +71,8 @@ export async function setSessionTagLabels(params: Readonly<{
                 resolvedTags.push(existing);
                 continue;
             }
+            // Removing a label the Home does not have changes nothing.
+            if (mode === 'remove') continue;
             account.assertCurrent();
             const created = await createSessionOrganizationTagWithLabel({ credentials: account.credentials,
                 serverId: account.serverId, label, usedIds, executeAction: params.executeAction });
@@ -69,18 +82,21 @@ export async function setSessionTagLabels(params: Readonly<{
         }
 
         account.assertCurrent();
-        const addTagIds = resolvedTags.map(tag => tag.tagId);
-        const retainedIds = new Set(addTagIds);
-        const visibleIds = new Set(currentTags.filter(tag => readSessionOrganizationTagLabel(tag) !== null).map(tag => tag.tagId));
-        const removeTagIds = (snapshot.tagAssignments.find(entry => entry.sessionId === params.sessionId)?.tagIds ?? [])
-            .filter(tagId => !retainedIds.has(tagId) && visibleIds.has(tagId));
+        const resolvedIds = resolvedTags.map(tag => tag.tagId);
+        const retainedIds = new Set(resolvedIds);
+        // Deltas leave every other assignment to the server, so a concurrent edit is never overwritten.
+        // Removing a visible label a Session does not carry changes nothing for that Session.
+        const addTagIds = mode === 'remove' ? [] : resolvedIds;
+        const removeTagIds = mode === 'remove' ? resolvedIds : mode === 'add' ? []
+            : currentTags.filter(tag => readSessionOrganizationTagLabel(tag) !== null && !retainedIds.has(tag.tagId)).map(tag => tag.tagId);
         const input = {
-            sessionId: params.sessionId,
+            sessionIds: [...params.sessionIds],
             addTagIds,
             removeTagIds,
         };
         const assigned = params.executeAction ? await params.executeAction('session.tags.set', input)
             : await executeTagAction('session.tags.set', input, context);
         requireActionSuccess(assigned);
+        return SessionOrganizationBatchResponseV1Schema.parse(assigned.result);
     } finally { account.dispose(); }
 }

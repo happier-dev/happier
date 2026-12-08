@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_ATTENTION_SET_ACTION_ID } from '@happier-dev/protocol/sessions/organization/attentionActionIdsV1';
 import type { SessionActionTarget } from './sessionActionTypes';
+import { projectSingleSessionActionResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 export type SessionTriageTarget = Readonly<{
@@ -29,11 +30,13 @@ export async function executeSessionTriage(params: SessionTriageIntent & Readonl
         let result: ActionExecuteResult;
         try {
             if (params.verb === 'settle') {
-                result = await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { ...input, standing: false }, target);
+                result = projectSingleSessionActionResult(await params.execute(SESSION_ATTENTION_SET_ACTION_ID,
+                    { sessionIds: [target.sessionId], standing: false }, target));
                 if (result.ok && !isDeferredApprovalResult(result)) result = await params.execute('session.read_state.set', { ...input, state: 'read' }, target);
             } else if (params.verb === 'snooze') {
-                result = await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { ...input, remindAt: params.remindAt,
-                    ...(params.remindAt === null || target.agentStateVersion === undefined ? {} : { expectedAgentStateVersion: target.agentStateVersion }) }, target);
+                // The expected version belongs to this row, so a snooze stays one Session per call.
+                result = projectSingleSessionActionResult(await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { sessionIds: [target.sessionId], remindAt: params.remindAt,
+                    ...(params.remindAt === null || target.agentStateVersion === undefined ? {} : { expectedAgentStateVersion: target.agentStateVersion }) }, target));
             } else if (params.verb === 'toggleRead') {
                 const action = target.actionTarget?.readStateAction;
                 result = action?.visible ? await params.execute('session.read_state.set', { ...input, state: action.targetState }, target)
@@ -89,7 +92,7 @@ export async function requestSessionSnooze(target: SessionTriageTarget | undefin
             presentation: { title: t('sessionsList.reminders.title'), description: null,
                 inputHints: { ...spec.inputHints, title: t('sessionsList.reminders.title'), description: undefined,
                     fields: spec.inputHints?.fields.filter(field => field.path === 'remindAt') ?? [] } },
-            initialInput: { sessionId: target.sessionId },
+            initialInput: { sessionIds: [target.sessionId] },
             accountLifetime,
             onRetire: () => resolve(undefined),
             submit: async candidate => {

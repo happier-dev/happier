@@ -28,9 +28,19 @@ import { observePrismaReads } from "@/testkit/observePrismaReads";
 import type { Tx } from "@/storage/inTx";
 
 import { setSessionTagAssignments } from "./organizationMutations";
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema } from "@happier-dev/protocol/sessions/organization/batch";
 import { hashSessionOrganizationKey } from "./hashKeys";
 
 const authentication = createPresentUserSessionAccessAuthentication();
+
+/** One entity through the batch route: its HTTP status and its own result (or refusal). */
+async function applyOneOrganizationOp(app: ReturnType<typeof createAuthenticatedTestApp>, headers: Record<string, string>,
+    entityId: string, op: unknown) {
+    const response = await app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, headers,
+        payload: { sessionIds: [entityId], op } });
+    const entry = response.statusCode === 200 ? SessionOrganizationBatchResponseV1Schema.parse(response.json()).results[0] : undefined;
+    return { statusCode: response.statusCode, entry, json: () => entry?.ok ? entry.result : entry };
+}
 
 describe("session organization mutations on SQLite", () => {
     let harness: LightSqliteHarness;
@@ -126,12 +136,12 @@ describe("session organization mutations on SQLite", () => {
         registerSessionOrganizationRoutes(app);
         await app.ready();
         const headers = { 'x-test-user-id': account.id };
-        const setSection = (entityId: string, folderId: string | null) => app.inject({ method: 'PUT', headers,
-            url: `/v2/session-organization/folder-assignments/${entityId}`, payload: { entityKind: 'workflow', folderId } });
+        const setSection = (entityId: string, folderId: string | null) => applyOneOrganizationOp(app, headers, entityId,
+            { kind: 'folder', request: { entityKind: 'workflow', folderId } });
         try {
-            expect((await setSection(foreign.id, first.id)).statusCode).toBe(404);
-            expect((await setSection(otherArtifact.id, first.id)).statusCode).toBe(404);
-            expect((await setSection(saved.id, privateFolder.id)).statusCode).toBe(400);
+            expect((await setSection(foreign.id, first.id)).entry).toEqual({ sessionId: foreign.id, ok: false, error: 'workflow-not-found' });
+            expect((await setSection(otherArtifact.id, first.id)).entry).toMatchObject({ ok: false, error: 'workflow-not-found' });
+            expect((await setSection(saved.id, privateFolder.id)).entry).toMatchObject({ ok: false, error: 'invalid-request' });
             const placed = await setSection(saved.id, first.id);
             expect(placed.statusCode).toBe(200);
             expect(placed.json()).toMatchObject({ entityKind: 'workflow', entityId: saved.id, folderId: first.id, previousFolderId: null });
@@ -147,9 +157,8 @@ describe("session organization mutations on SQLite", () => {
             expect(snapshot.entityFolderAssignments).toEqual([{ entityKind: 'workflow', entityId: saved.id, folderId: second.id }]);
             const removed = await setSection(saved.id, null);
             expect(removed.json()).toMatchObject({ folderId: null, previousFolderId: second.id });
-            const pinned = await app.inject({ method: "PUT", headers, url: `/v2/session-organization/pins/${session.id}`,
-                payload: { surface: "rail", pinned: true, sortKey: "session" },
-            });
+            const pinned = await applyOneOrganizationOp(app, headers, session.id,
+                { kind: 'pin', request: { surface: "rail", pinned: true, sortKey: "session" } });
             expect(pinned.statusCode).toBe(200);
             const workflowChange = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
                 accountId: account.id, kind: "account", entityId: buildWorkflowFolderAssignmentChangeEntityIdV1(saved.id),
@@ -176,16 +185,14 @@ describe("session organization mutations on SQLite", () => {
         registerSessionOrganizationRoutes(app);
         await app.ready();
         const headers = { 'x-test-user-id': account.id };
-        const url = `/v2/session-organization/tag-assignments/${session.id}`;
+        const setTags = (request: unknown) => applyOneOrganizationOp(app, headers, session.id, { kind: 'tags', request });
         try {
-            const moved = await app.inject({ method: 'PUT', url, headers,
-                payload: { addTagIds: [tags[3]!.id], removeTagIds: [tags[1]!.id] } });
+            const moved = await setTags({ addTagIds: [tags[3]!.id], removeTagIds: [tags[1]!.id] });
             expect(moved.statusCode).toBe(200);
             expect(SetSessionTagAssignmentsResponseSchema.parse(moved.json()).tagIds.slice().sort())
                 .toEqual([tags[0]!.id, tags[2]!.id, tags[3]!.id].sort());
-            const refused = await app.inject({ method: 'PUT', url, headers,
-                payload: { addTagIds: [foreignTag.id], removeTagIds: [tags[0]!.id] } });
-            expect(refused.statusCode).toBe(400);
+            const refused = await setTags({ addTagIds: [foreignTag.id], removeTagIds: [tags[0]!.id] });
+            expect(refused.entry).toMatchObject({ ok: false, error: 'invalid-request' });
             expect((await db.sessionTagAssignment.findMany({ where: { accountId: account.id, sessionId: session.id } })).map(row => row.tagId).sort())
                 .toEqual([tags[0]!.id, tags[2]!.id, tags[3]!.id].sort());
         } finally { await app.close(); }
@@ -301,7 +308,7 @@ describe("session organization mutations on SQLite", () => {
         registerSessionOrganizationRoutes(app);
         await app.ready();
         const headers = { "x-test-user-id": account.id };
-        const pinUrl = `/v2/session-organization/pins/${session.id}`;
+        const setPin = (request: unknown) => applyOneOrganizationOp(app, headers, session.id, { kind: 'pin', request });
         const deliveredUpdates: Array<{ rooms: string | string[]; payload: unknown }> = [];
         // Socket.IO is the transport boundary; keep the real mutation, transaction,
         // after-commit publisher, event routing, and wire consumer schemas beneath it.
@@ -314,8 +321,7 @@ describe("session organization mutations on SQLite", () => {
             }),
         });
         try {
-            const pinned = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "rail", pinned: true, sortKey: "ignored" } });
+            const pinned = await setPin({ surface: "rail", pinned: true, sortKey: "ignored" });
             expect(pinned.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(pinned.json())).toEqual({ pin: {
                 sessionId: session.id, listPinned: true, railPinned: true, sortKey: "saved", pinnedAt: 1234,
@@ -325,28 +331,24 @@ describe("session organization mutations on SQLite", () => {
             });
             const repeatedPinCheckpoint = await db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } });
             deliveredUpdates.length = 0;
-            const repeatedPin = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "rail", pinned: true, sortKey: "another-ignored-order" } });
+            const repeatedPin = await setPin({ surface: "rail", pinned: true, sortKey: "another-ignored-order" });
             expect(repeatedPin.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(repeatedPin.json())).toEqual(SetSessionPinResponseSchema.parse(pinned.json()));
             expect(deliveredUpdates.filter(({ payload }) => UpdateContainerSchema.parse(payload).body.t === "account-change")).toHaveLength(0);
             await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(repeatedPinCheckpoint);
-            const clearedList = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "list", pinned: false } });
+            const clearedList = await setPin({ surface: "list", pinned: false });
             expect(clearedList.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(clearedList.json())).toEqual({ pin: {
                 sessionId: session.id, listPinned: false, railPinned: true, sortKey: "saved", pinnedAt: 1234,
             } });
             const repeatedUnpinCheckpoint = await db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } });
             deliveredUpdates.length = 0;
-            const repeatedUnpin = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "list", pinned: false } });
+            const repeatedUnpin = await setPin({ surface: "list", pinned: false });
             expect(SetSessionPinResponseSchema.parse(repeatedUnpin.json())).toEqual(SetSessionPinResponseSchema.parse(clearedList.json()));
             expect(deliveredUpdates.filter(({ payload }) => UpdateContainerSchema.parse(payload).body.t === "account-change")).toHaveLength(0);
             await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(repeatedUnpinCheckpoint);
             // A retained caller omitting surface still changes only list membership.
-            const legacyList = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { pinned: true, sortKey: "replacement" } });
+            const legacyList = await setPin({ pinned: true, sortKey: "replacement" });
             expect(legacyList.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(legacyList.json())).toEqual({ pin: {
                 sessionId: session.id, listPinned: true, railPinned: true, sortKey: "saved", pinnedAt: 1234,
@@ -354,8 +356,7 @@ describe("session organization mutations on SQLite", () => {
             await expect(db.sessionPin.findUnique({ where: { id: retained.id } })).resolves.toMatchObject({
                 listPinned: true, railPinned: true, sortKey: "saved", pinnedAt: new Date(1234),
             });
-            const reclearedList = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "list", pinned: false } });
+            const reclearedList = await setPin({ surface: "list", pinned: false });
             expect(reclearedList.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(reclearedList.json()).pin?.listPinned).toBe(false);
             deliveredUpdates.length = 0;
@@ -370,10 +371,11 @@ describe("session organization mutations on SQLite", () => {
                 listPinned: false, railPinned: true, sortKey: "moved", pinnedAt: new Date(1234),
             });
             const organizationChange = await db.accountChange.findUniqueOrThrow({ where: {
-                accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "session-organization" },
+                accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "session-organization-pins" },
             } });
             expect(SessionOrganizationChangeHintSchema.parse(organizationChange.hint)).toEqual({
                 sessionOrganization: true, scope: "pins", sessionIds: [session.id],
+                previousOrganizationCursor: expect.any(Number),
             });
             const pinWakes = deliveredUpdates.filter(({ payload }) =>
                 UpdateContainerSchema.parse(payload).body.t === "account-change");
@@ -392,8 +394,7 @@ describe("session organization mutations on SQLite", () => {
                 scopeKind: "pinned" as const, scopeKey: "root",
                 entries: [{ itemKind: "session" as const, itemKey: session.id, sortKey: "stale" }],
             };
-            const clearedRail = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "rail", pinned: false } });
+            const clearedRail = await setPin({ surface: "rail", pinned: false });
             expect(clearedRail.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(clearedRail.json())).toEqual({ pin: null });
             await expect(db.sessionPin.findUnique({ where: { id: retained.id } })).resolves.toBeNull();
@@ -406,8 +407,7 @@ describe("session organization mutations on SQLite", () => {
                 .resolves.toBeNull();
             await expect(db.sessionPin.findMany({ where: untouchedWhere, orderBy: { id: "asc" } })).resolves.toEqual(beforeNeighbors);
             await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(checkpoint);
-            const railOnly = await app.inject({ method: "PUT", url: pinUrl, headers,
-                payload: { surface: "rail", pinned: true } });
+            const railOnly = await setPin({ surface: "rail", pinned: true });
             expect(railOnly.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(railOnly.json()).pin).toMatchObject({
                 sessionId: session.id, listPinned: false, railPinned: true,
@@ -415,6 +415,59 @@ describe("session organization mutations on SQLite", () => {
             await expect(db.sessionPin.findUnique({ where: { accountId_sessionId: {
                 accountId: account.id, sessionId: session.id,
             } } })).resolves.toMatchObject({ listPinned: false, railPinned: true });
+        } finally {
+            eventRouter.clearIo();
+            await app.close();
+        }
+    });
+
+    it("commits a batch with per-entity results and one change publication naming every changed Session", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const foreignAccount = await db.account.create({ data: { publicKey: randomUUID() } });
+        const own = await Promise.all([0, 1, 2].map(async index => await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: '{}', agentState: null, agentStateVersion: index === 1 ? 5 : 0,
+        } })));
+        await db.accountSessionReadState.createMany({ data: own.map(session => ({
+            accountId: account.id, sessionId: session.id, lastViewedSessionSeq: 0, unreadSince: null })) });
+        const foreign = await db.session.create({ data: { accountId: foreignAccount.id, tag: randomUUID(), metadata: '{}' } });
+        const archived = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', archivedAt: new Date() } });
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { 'x-test-user-id': account.id };
+        const wakes: unknown[] = [];
+        eventRouter.setIo({ to: () => ({ emit: (event, payload) => {
+            if (event === 'update' && UpdateContainerSchema.parse(payload).body.t === 'account-change') wakes.push(payload);
+        }, disconnectSockets: () => {} }) });
+        const batch = async (sessionIds: string[], op: unknown) => {
+            const response = await app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, headers, payload: { sessionIds, op } });
+            expect(response.statusCode, response.body).toBe(200);
+            return SessionOrganizationBatchResponseV1Schema.parse(response.json()).results;
+        };
+        const changeRow = (entityId: string) => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'account', entityId } } });
+        try {
+            const pinned = await batch([own[0]!.id, foreign.id, own[2]!.id, archived.id, own[1]!.id], { kind: 'pin', request: { pinned: true } });
+            // Request order is kept; foreign and archived refusals leave their siblings committed.
+            expect(pinned.map(entry => [entry.sessionId, entry.ok ? 'ok' : entry.error])).toEqual([[own[0]!.id, 'ok'],
+                [foreign.id, 'session-not-found'], [own[2]!.id, 'ok'], [archived.id, 'session-not-found'], [own[1]!.id, 'ok']]);
+            expect(await db.sessionPin.count({ where: { accountId: account.id } })).toBe(3);
+            expect(wakes).toHaveLength(1);
+            expect(SessionOrganizationChangeHintSchema.parse((await changeRow('session-organization-pins')).hint).sessionIds)
+                .toEqual([own[0]!.id, own[2]!.id, own[1]!.id]);
+
+            wakes.length = 0;
+            const standings = await batch(own.map(session => session.id),
+                { kind: 'attentionStanding', request: { remindAt: Date.now() + 60_000, expectedAgentStateVersion: 0 } });
+            expect(standings.map(entry => entry.ok ? 'ok' : entry.error)).toEqual(['ok', 'session_attention_changed', 'ok']);
+            expect(wakes).toHaveLength(1);
+            expect(SessionOrganizationChangeHintSchema.parse((await changeRow('session-organization-attention-standings')).hint).sessionIds)
+                .toEqual([own[0]!.id, own[2]!.id]);
+
+            // Re-asserting the same pins changes nothing and publishes nothing.
+            wakes.length = 0;
+            expect((await batch(own.map(session => session.id), { kind: 'pin', request: { pinned: true } })).every(entry => entry.ok)).toBe(true);
+            expect(wakes).toHaveLength(0);
         } finally {
             eventRouter.clearIo();
             await app.close();

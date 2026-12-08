@@ -19,7 +19,8 @@ import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResultV1Schema } from '../../sessionSpaceMembership.js';
-import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
+import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema } from '../../../sessions/organization/mutations.js';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, SessionOrganizationBatchSessionIdsV1Schema } from '../../../sessions/organization/batch.js';
 import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
@@ -508,37 +509,39 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.section.set', approval: {result: 'none'},
     title: 'Assign session section',
-    description: 'Assign a session to an Account section, or return it to its own project with null.',
+    description: 'Assign one or more sessions to an Account section, or return them to their own projects with null. Each session reports its own result.',
     safety: 'safe', sideEffectClass: 'external', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_section_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    serverTransport: { method: 'PUT', path: '/v2/session-organization/folder-assignments/:sessionId' },
+    serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'folder' },
     inputSchema: lazyZodSchema(() => SessionSectionSetInputV1Schema),
     outputSchema: lazyZodSchema(() => SessionSectionSetResultV1Schema),
-    inputHints: { description: 'Move a session to a section, or back to its project.', title: 'Assign session section', fields: [
-      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+    inputHints: { description: 'Move sessions to a section, or back to their projects.', title: 'Assign session section', fields: [
+      { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
       { path: 'sectionId', title: 'Section id, or null to clear', widget: 'text', required: true },
     ] },
-    cli: { commands: [{ path: ['session', 'section', 'set'], positionals: ['sessionId', 'sectionId'], visibility: 'canonical' }] },
+    cli: { commands: [{ path: ['session', 'section', 'set'], positionals: ['sectionId'], variadicPositional: 'sessionIds', visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.tags.set', executionPlacement: 'session', approval: {result: 'none'},
-    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    id: 'session.tags.set', executionPlacement: 'account', approval: {result: 'none'},
     title: 'Assign session tags',
-    description: 'Replace assignments with tagIds (an empty list clears them), or change only addTagIds and removeTagIds while preserving other assignments.',
+    description: 'For each listed session, replace assignments with tagIds (an empty list clears them), or change only addTagIds and removeTagIds while preserving other assignments. Each session reports its own result.',
     safety: 'safe', sideEffectClass: 'external', placements: [],
     bindings: { mcpToolName: 'session_tags_set', voiceClientToolName: 'session_tags_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    serverTransport: { method: 'PUT', path: '/v2/session-organization/tag-assignments/:sessionId' },
-    inputSchema: lazyZodSchema(() => z.union([z.extend(SetSessionTagAssignmentsRequestSchema, { sessionId: SessionTargetV1Schema }), z.extend(PatchSessionTagAssignmentsRequestSchema, { sessionId: SessionTargetV1Schema })])),
-    outputSchema: SetSessionTagAssignmentsResponseSchema,
-    inputHints: { description: 'Choose the tags on a session.', title: 'Assign session tags', fields: [
-      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+    serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'tags' },
+    inputSchema: lazyZodSchema(() => z.union([
+      z.extend(SetSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
+      z.extend(PatchSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
+    ])),
+    outputSchema: SessionOrganizationBatchResponseV1Schema,
+    inputHints: { description: 'Choose the tags on sessions.', title: 'Assign session tags', fields: [
+      { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
       { path: 'tagIds', title: 'Replacement tag ids', widget: 'textarea' },
       { path: 'addTagIds', title: 'Tag ids to add', widget: 'textarea' },
       { path: 'removeTagIds', title: 'Tag ids to remove', widget: 'textarea' },
     ] },
-    cli: { commands: [{ path: ['session', 'tags', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+    cli: { commands: [{ path: ['session', 'tags', 'set'], variadicPositional: 'sessionIds', visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.space_membership.set', executionPlacement: 'client', approval: { result: 'none' },

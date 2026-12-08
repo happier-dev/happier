@@ -65,6 +65,7 @@ import type { CapabilitiesDetectRequest, CapabilitiesInvokeRequest } from '../..
 export type { MemorySessionSnapshotV1, MemoryAccountContextV1, MemoryInheritedContextV1, MemoryScopeContextV1, MemoryLibraryActionPortV1 } from './memoryDocumentActions.js';
 export type { MemoryScopeTargetV1 } from '../../prompts/library/memoryActionsV1.js';
 import type { SetSessionPinRequest } from '../../sessions/organization/mutations.js';
+import type { SetSessionAttentionStandingRequest } from '../../sessions/organization/standings.js';
 import type { ScmWalkthroughQuestionMetaV1 } from '../../sessions/messages/sessionMessageMeta.js';
 import type { ProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
 import type { PromptDocCreateActionInputV1 } from '../../prompts/library/promptDocV2.js';
@@ -2182,9 +2183,10 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<Readonly<{ status: 'applied' }> | ActionExecuteFailure>;
   /** Authenticated Account HTTP mutation; rail admission uses current Session metadata in the host. */
+  /** One batch write for the named Sessions of one Home; returns the batch response. */
   sessionOrganizationPinSet?: (args: Readonly<{
     context: ActionExecutorContext;
-    sessionId: string;
+    sessionIds: readonly string[];
     request: SetSessionPinRequest;
     serverId?: string | null;
     signal?: AbortSignal;
@@ -2848,13 +2850,13 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<string | null>;
   sessionApprovalReviewerSet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; enabled: boolean | null; serverId?: string | null }>) => Promise<unknown>;
   /**
-   * `session.attention.set` host port (ORC R-10). It writes the existing attention-standing route
-   * for the exact Home and returns that route's `{ standing }` payload; it adds no store of its own.
+   * `session.attention.set` host port (ORC R-10). It writes the organization batch route for the
+   * exact Home and returns that route's per-Session results; it adds no store of its own.
    */
   sessionAttentionSet?: (args: Readonly<{
     context: ActionExecutorContext;
-    sessionId: string;
-    request: Readonly<{ standing?: boolean | null; remindAt?: number | null }>;
+    sessionIds: readonly string[];
+    request: SetSessionAttentionStandingRequest;
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<unknown>;

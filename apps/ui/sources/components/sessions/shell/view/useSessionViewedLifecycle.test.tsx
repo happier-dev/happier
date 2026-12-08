@@ -6,11 +6,11 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { useSessionViewedLifecycle, type UseSessionViewedLifecycleInput } from './useSessionViewedLifecycle';
 
-const api = vi.hoisted(() => ({ setSessionAttentionStanding: vi.fn() }));
+const api = vi.hoisted(() => ({ applySessionOrganizationBatch: vi.fn() }));
 // HTTP is the system boundary; viewing, scope resolution, and optimistic state remain real.
 vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>(),
-    setSessionAttentionStanding: api.setSessionAttentionStanding,
+    applySessionOrganizationBatch: api.applySessionOrganizationBatch,
 }));
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
@@ -26,7 +26,8 @@ describe('session viewed reminder lifecycle', () => {
             sessionId: address.sessionId, standing: true, remindAt: 1, updatedAt: 1,
         });
         store.getState().commitSessionOrganizationOptimistic(recordId);
-        api.setSessionAttentionStanding.mockResolvedValue({ standing: { sessionId: address.sessionId, standing: true, updatedAt: 2 } });
+        api.applySessionOrganizationBatch.mockResolvedValue({ results: [{ sessionId: address.sessionId, ok: true,
+            result: { standing: { sessionId: address.sessionId, standing: true, updatedAt: 2 } } }] });
         const initialProps: UseSessionViewedLifecycleInput = { address, surfaceFocused: false, visibleReadSeq: null };
         const hook = await renderHook((input: UseSessionViewedLifecycleInput) => useSessionViewedLifecycle(input), { initialProps });
         expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[key]?.remindAt).toBe(1);
@@ -34,7 +35,10 @@ describe('session viewed reminder lifecycle', () => {
         await vi.waitFor(() => expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[key])
             .toEqual({ sessionId: address.sessionId, standing: true, updatedAt: 2 }));
         await hook.unmount();
-        expect(api.setSessionAttentionStanding).toHaveBeenCalledTimes(1);
+        expect(api.applySessionOrganizationBatch).toHaveBeenCalledTimes(1);
+        expect(api.applySessionOrganizationBatch).toHaveBeenCalledWith(expect.objectContaining({
+            request: { sessionIds: [address.sessionId], op: { kind: 'attentionStanding', request: { remindAt: null } } },
+        }));
         store.getState().clearSessionOrganizationForServer(address.serverId);
     });
 });

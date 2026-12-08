@@ -2,10 +2,13 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { describeManagerRefusal, isManagerRefusal } from '@/components/sessions/work/putUnderPresentation';
 import { t } from '@/text';
+import { projectSingleSessionActionResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { describeSessionListDropReason } from './sessionListDropPresentation';
 
 /** Acknowledged applied/refused or unknown, in the owner's words. */
-export function projectActionOutcome(actionId: string, result: ActionExecuteResult): EntityDropOutcomeV1 {
+export function projectActionOutcome(actionId: string, executed: ActionExecuteResult): EntityDropOutcomeV1 {
+    // A dragged Session is a one-Session section batch: its own refusal is the drop's refusal.
+    const result = actionId === 'session.section.set' ? projectSingleSessionActionResult(executed) : executed;
     if (!result.ok) {
         if (actionId === 'session.manager.set' && isManagerRefusal(result.errorCode)) {
             return { status: 'refused', reason: { code: result.errorCode, message: describeManagerRefusal(result.errorCode) } };

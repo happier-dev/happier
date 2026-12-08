@@ -3,7 +3,6 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { AccountSettingsSchema, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { SetSessionPinResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -100,10 +99,12 @@ describe('Agent personal Session pin composition', () => {
             } });
             for (const serverId of [homeId, profileId, undefined]) {
                 const result = await bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set',
-                    input: { sessionId: bot.id, surface: 'rail', pinned: true, ...(serverId ? { serverId } : {}) } }, caller.id);
+                    input: { sessionIds: [bot.id], surface: 'rail', pinned: true, ...(serverId ? { serverId } : {}) } }, caller.id);
+                // The Action output projection is Lane C's; Home's batch response names each Session's own result.
                 expect(result, result.ok ? undefined : JSON.stringify({ errorCode: result.errorCode, error: result.error, details: result.details }))
-                    .toMatchObject({ ok: true, result: { pin: { sessionId: bot.id, railPinned: true, listPinned: false } } });
-                if (result.ok) expect(SetSessionPinResponseSchema.parse(result.result).pin?.sessionId).toBe(bot.id);
+                    .toMatchObject({ ok: true });
+                // The CLI requester creator binds the exact Session set into the Home-issued proof.
+                expect(issued?.binding.sessionIds).toEqual([bot.id]);
             }
             expect(await db.sessionPin.findUnique({ where: { accountId_sessionId: { accountId: account.id, sessionId: bot.id } } }))
                 .toMatchObject({ railPinned: true, listPinned: false });
@@ -135,36 +136,43 @@ describe('Agent personal Session pin composition', () => {
                         requestId: authorization.binding.requestId, method: 'GET', path, body, privateKey: keys.secretKey }),
                 }), path).toBeNull();
             }
-            expect((await signedRequest('PUT', `/v2/session-organization/pins/${bot.id}?extra=1`, { pinned: true, surface: 'rail' })).status).toBe(401);
-            expect((await signedRequest('PUT', `/v2/session-organization/pins/${bot.id}`, { pinned: true, surface: 'rail', unrelated: true })).status).toBe(400);
+            const batch = '/v2/session-organization/batch';
+            const pinBody = (sessionIds: readonly string[], request: Record<string, unknown>) => ({ sessionIds, op: { kind: 'pin', request } });
+            expect((await signedRequest('POST', `${batch}?extra=1`, pinBody([bot.id], { pinned: true, surface: 'rail' }))).status).toBe(401);
+            expect((await signedRequest('POST', batch, pinBody([bot.id], { pinned: true, surface: 'rail', unrelated: true }))).status).toBe(400);
             const otherAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
             const foreign = await db.session.create({ data: { accountId: otherAccount.id, tag: crypto.randomUUID(),
                 metadata: JSON.stringify({ bot: { kind: 'bot' } }), encryptionMode: 'plain' } });
-            expect((await signedRequest('GET', `/v2/sessions/${foreign.id}`)).status).toBe(404);
-            expect((await signedRequest('PUT', `/v2/session-organization/pins/${foreign.id}`, { pinned: true })).status).toBe(404);
+            // The rail detail read is admitted only for a Session in the signed set.
+            expect((await signedRequest('GET', `/v2/sessions/${foreign.id}`)).status).toBe(401);
+            // A proof admitted for one Session set never reaches another Session, owned or foreign.
+            expect((await signedRequest('POST', batch, pinBody([foreign.id], { pinned: true }))).status).toBe(401);
             expect(await db.sessionPin.findUnique({ where: { accountId_sessionId: { accountId: account.id, sessionId: foreign.id } } })).toBeNull();
             const otherOwned = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(),
                 metadata: '{}', encryptionMode: 'plain' } });
-            const otherPin = await signedRequest('PUT', `/v2/session-organization/pins/${otherOwned.id}`, { pinned: true });
-            expect(otherPin.status).toBe(200);
-            expect(SetSessionPinResponseSchema.parse(await otherPin.json()).pin).toMatchObject({ sessionId: otherOwned.id, listPinned: true });
+            expect((await signedRequest('POST', batch, pinBody([otherOwned.id], { pinned: true }))).status).toBe(401);
+            expect((await signedRequest('POST', batch, pinBody([bot.id, otherOwned.id], { pinned: true }))).status).toBe(401);
+            expect(await db.sessionPin.findUnique({ where: { accountId_sessionId: { accountId: account.id, sessionId: otherOwned.id } } })).toBeNull();
+            const exactPin = await signedRequest('POST', batch, pinBody([bot.id], { pinned: true, surface: 'rail' }));
+            expect(exactPin.status).toBe(200);
+            expect(await exactPin.json()).toMatchObject({ results: [{ sessionId: bot.id, ok: true, result: { pin: { sessionId: bot.id, railPinned: true } } }] });
             await db.session.update({ where: { id: bot.id }, data: { metadata: '{}' } });
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
-                sessionId: bot.id, surface: 'rail', pinned: true,
+                sessionIds: [bot.id], surface: 'rail', pinned: true,
             } }, caller.id)).resolves.toMatchObject({ ok: false, errorCode: 'session_not_bot' });
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
-                sessionId: bot.id, pinned: true,
-            } }, caller.id)).resolves.toMatchObject({ ok: true, result: { pin: { listPinned: true, railPinned: true } } });
+                sessionIds: [bot.id], pinned: true,
+            } }, caller.id)).resolves.toMatchObject({ ok: true });
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
-                sessionId: bot.id, surface: 'rail', pinned: false,
-            } }, caller.id)).resolves.toMatchObject({ ok: true, result: { pin: { listPinned: true, railPinned: false } } });
+                sessionIds: [bot.id], surface: 'rail', pinned: false,
+            } }, caller.id)).resolves.toMatchObject({ ok: true });
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
-                sessionId: bot.id, surface: 'rail', pinned: false, serverId: 'srv_other-home',
+                sessionIds: [bot.id], surface: 'rail', pinned: false, serverId: 'srv_other-home',
             } }, caller.id)).resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
             publisherCurrent = false;
             expect((await signedRequest('GET', '/v1/account/encryption/currentness')).status).toBe(401);
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
-                sessionId: bot.id, surface: 'rail', pinned: false,
+                sessionIds: [bot.id], surface: 'rail', pinned: false,
             } }, caller.id)).resolves.toMatchObject({ ok: false });
             expect(await db.sessionPin.findUnique({ where: { accountId_sessionId: { accountId: account.id, sessionId: bot.id } } }))
                 .toMatchObject({ listPinned: true, railPinned: false });

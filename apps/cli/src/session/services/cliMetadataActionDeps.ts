@@ -22,7 +22,7 @@ import type { resolveSessionTransportContext } from '@/session/services/resolveS
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
-import type { fetchSessionById, setSessionAttentionStanding, setSessionOrganizationPin, setSessionManager } from '@/session/transport/http/sessionsHttp';
+import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
@@ -141,7 +141,7 @@ export function createCliMetadataActionDeps(
       return projectSessionManagerSourceKeyPreparationV1(committed, preparation);
     },
 
-    sessionOrganizationPinSet: async ({ context, sessionId, request, serverId, signal }) => {
+    sessionOrganizationPinSet: async ({ context, sessionIds, request, serverId, signal }) => {
       const credentials = params.credentials;
       if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       if (params.serverId !== undefined && serverId != null
@@ -154,19 +154,22 @@ export function createCliMetadataActionDeps(
           // Re-read on every addition: a cached transport could retain a demoted Bot marker.
           const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
           const { resolveSessionTransportContext } = await import("@/session/services/resolveSessionTransportContext");
-          const transport = await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
-            resolveAuthorizationHeaders: (httpRequest) => resolveServerRequestHeaders(context, 'session.organization.pin.set', httpRequest),
-            ...(signal ? { signal } : {}),
-            ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-          });
-          if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
-          const metadata = tryDecryptSessionMetadata({ credentials, rawSession: transport.rawSession });
-          if (!metadata) return { ok: false, errorCode: 'session_metadata_unavailable', error: 'session_metadata_unavailable' };
-          if (!readSessionBotV1(metadata.bot)) return { ok: false, errorCode: 'session_not_bot', error: 'session_not_bot' };
+          for (const sessionId of sessionIds) {
+            const transport = await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
+              resolveAuthorizationHeaders: (httpRequest) => resolveServerRequestHeaders(context, 'session.organization.pin.set', httpRequest),
+              ...(signal ? { signal } : {}),
+              ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
+            });
+            if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
+            const metadata = tryDecryptSessionMetadata({ credentials, rawSession: transport.rawSession });
+            if (!metadata) return { ok: false, errorCode: 'session_metadata_unavailable', error: 'session_metadata_unavailable' };
+            if (!readSessionBotV1(metadata.bot)) return { ok: false, errorCode: 'session_not_bot', error: 'session_not_bot' };
+          }
         }
         signal?.throwIfAborted();
-        const { setSessionOrganizationPin } = await import("@/session/transport/http/sessionsHttp");
-        return await setSessionOrganizationPin({ token: credentials.token, sessionId, request,
+        const { applySessionOrganizationBatch } = await import("@/session/transport/http/sessionsHttp");
+        return await applySessionOrganizationBatch({ token: credentials.token, actionId: 'session.organization.pin.set',
+          input: { sessionIds, ...request },
           ...(signal ? { signal } : {}),
           resolveAuthorizationHeaders: (httpRequest) => resolveServerRequestHeaders(context, 'session.organization.pin.set', httpRequest),
         });
@@ -174,13 +177,13 @@ export function createCliMetadataActionDeps(
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate();
     },
 
-    sessionAttentionSet: async ({ context, sessionId, request, serverId, signal }) => {
+    sessionAttentionSet: async ({ context, sessionIds, request, serverId, signal }) => {
       if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       if (params.serverId !== undefined && serverId != null && !isSameActionHomeId(serverId)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       const credentials = params.credentials;
-      const { setSessionAttentionStanding } = await import("@/session/transport/http/sessionsHttp");
-      const mutate = () => setSessionAttentionStanding({
-        token: credentials.token, sessionId, request,
+      const { applySessionOrganizationBatch } = await import("@/session/transport/http/sessionsHttp");
+      const mutate = () => applySessionOrganizationBatch({
+        token: credentials.token, actionId: 'session.attention.set', input: { sessionIds, ...request },
         ...(signal ? { signal } : {}),
         resolveAuthorizationHeaders: (httpRequest) => resolveServerRequestHeaders(context, 'session.attention.set', httpRequest),
       });

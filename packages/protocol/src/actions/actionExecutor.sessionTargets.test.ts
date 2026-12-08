@@ -17,7 +17,6 @@ import { resolveActionSessionTargets } from './executor/sessionTargets.js';
 import { OpenedSessionFollowRuleV1Schema, SessionFollowActionOutputSchemasV1 } from '../sessions/follow/actions.js';
 import { DiscussionParticipantsListResponseV1Schema } from '../discussions/participants.js';
 import { DiscussionParticipantPolicySetRequestV1Schema } from '../discussions/participants.js';
-import { SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../sessions/organization/mutations.js';
 import { RoleActionInputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
 import type { ActionDefinitionV1 } from './actionDefinitionV1.js';
 import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -310,18 +309,11 @@ describe('SessionTarget at the Actions front door', () => {
     expect(beforeRelease).toEqual(['start:a']);
     expect(events).toEqual(['start:a', 'finish:a', 'start:b', 'finish:b']);
   });
-  it('resolves tag and nested participant selectors before their exact Home storage boundaries', async () => {
+  it('resolves nested participant selectors before their exact Home storage boundary', async () => {
     const h = harness();
     h.setWorkers(['worker']);
     const writes: unknown[] = [];
     const executor = createActionExecutor({ ...h.deps,
-      homeDomainAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
-        if (actionId !== 'session.tags.set') throw new Error('Unexpected Home mutation');
-        const assignment = SetSessionTagAssignmentsResponseSchema.parse(input);
-        SetSessionTagAssignmentsRequestSchema.parse({ tagIds: assignment.tagIds });
-        writes.push(assignment);
-        return assignment;
-      },
       discussionAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0]) => {
         if (actionId !== 'discussion.participant.policy.set') throw new Error('Unexpected Discussion mutation');
         const { discussionId, ...request } = input as Readonly<Record<string, unknown>>;
@@ -330,12 +322,10 @@ describe('SessionTarget at the Actions front door', () => {
         return { discussionId, ownerAccountId: 'owner', access: null, grants: [], changed: true };
       },
     } as unknown as ActionExecutorDeps);
-    expect(await executor.execute('session.tags.set', { sessionId: { selector: 'workers' }, tagIds: [] }, context))
-      .toEqual({ ok: true, result: { sessionId: 'worker', tagIds: [] } });
     expect(await executor.execute('discussion.participant.policy.set', { discussionId: 'discussion',
       participant: { kind: 'session', sessionId: { selector: 'workers' } }, answerPolicy: 'reads_only',
     }, { ...context, bypassApprovals: true })).toMatchObject({ ok: true, result: { changed: true } });
-    expect(writes).toEqual([{ sessionId: 'worker', tagIds: [] },
+    expect(writes).toEqual([
       { discussionId: 'discussion', participant: { kind: 'session', sessionId: 'worker' }, answerPolicy: 'reads_only' }]);
   });
 

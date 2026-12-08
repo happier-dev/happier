@@ -2,38 +2,31 @@ export { SESSION_ATTENTION_SET_ACTION_ID } from './attentionActionIdsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { SESSION_ORGANIZATION_MAX_ID_LENGTH } from './constants.js';
+import { SessionOrganizationBatchResponseV1Schema, SessionOrganizationBatchSessionIdsV1Schema } from './batch.js';
 import {
   SetSessionAttentionStandingRequestSchema,
-  SetSessionAttentionStandingResponseSchema,
   type SetSessionAttentionStandingRequest,
 } from './standings.js';
 
-/** The existing route (`registerSessionOrganizationRoutes.ts`); `:sessionId` is the path parameter. */
-export const SESSION_ATTENTION_STANDING_HTTP_PATH_V1 = '/v2/session-organization/attention-standings/:sessionId';
-
 /**
- * The route body plus the exact Session. Exactly one of `standing` / `remindAt` is required; the
- * executor refuses anything else before the port runs, matching the route's own refinement.
+ * The batch op's single-entity request plus the Sessions it names. Exactly one of `standing` /
+ * `remindAt` is required; the executor refuses anything else before the port runs, matching the
+ * route's own refinement.
  */
 export const SessionAttentionSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...SetSessionAttentionStandingRequestSchema.shape,
-  sessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
+  sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
 }));
 export type SessionAttentionSetInputV1 = z.infer<typeof SessionAttentionSetInputV1Schema>;
 
-export const SessionAttentionSetResultV1Schema = SetSessionAttentionStandingResponseSchema;
+export const SessionAttentionSetResultV1Schema = SessionOrganizationBatchResponseV1Schema;
 export type SessionAttentionSetResultV1 = z.infer<typeof SessionAttentionSetResultV1Schema>;
 
-/** The route body for one parsed Action input, or null when it does not change exactly one field. */
+/** The batch op request for one parsed Action input, or null when it does not change exactly one field. */
 export function resolveSessionAttentionStandingRequest(
   input: SessionAttentionSetInputV1,
 ): SetSessionAttentionStandingRequest | null {
-  const { sessionId: _sessionId, ...body } = input;
+  const { sessionIds: _sessionIds, ...body } = input;
   const request = SetSessionAttentionStandingRequestSchema.safeParse(body);
   return request.success ? request.data : null;
-}
-
-export function buildSessionAttentionStandingHttpPath(sessionId: string): string {
-  return SESSION_ATTENTION_STANDING_HTTP_PATH_V1.replace(':sessionId', encodeURIComponent(sessionId));
 }

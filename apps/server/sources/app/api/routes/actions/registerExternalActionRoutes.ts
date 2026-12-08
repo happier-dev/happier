@@ -36,7 +36,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
-    projectExternalActionDiscussionEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
+    projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -874,6 +874,7 @@ export function registerExternalActionRoutes(
             let projectSourceCheckoutId: ExternalActionExecutionAuthorizationBindingV1['projectSourceCheckoutId'];
             let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationBindingV1['gitHubAppCloneSelection'];
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+            let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
             let teamCredentialResourceId: string | undefined;
             let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
             let managedAdmission: ExternalActionExecutionAuthorizationBindingV1['managedAdmission'];
@@ -906,6 +907,8 @@ export function registerExternalActionRoutes(
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({
                     actionId: actionId.data, envelope: body.data.envelope });
@@ -1052,6 +1055,7 @@ export function registerExternalActionRoutes(
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.data.envelope),
                     ...(body.data.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.data.envelope.idempotencyKey }),
                     ...discussionOperands,
+                    ...sessionBatchOperands,
                     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                     target,
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),

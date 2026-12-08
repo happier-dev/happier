@@ -3,9 +3,9 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { EntityDragScopeV1Schema } from '../plugins/ui/entityDragDrop.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
-import { SetSessionPinRequestSchema, SetSessionPinResponseSchema } from '../sessions/organization/mutations.js';
-import { SESSION_ORGANIZATION_MAX_ID_LENGTH } from '../sessions/organization/constants.js';
-import { SESSION_ORGANIZATION_PIN_HTTP_PATH_V1 } from '../sessions/organization/pins.js';
+import { SetSessionPinRequestSchema } from '../sessions/organization/mutations.js';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema,
+  SessionOrganizationBatchSessionIdsV1Schema } from '../sessions/organization/batch.js';
 import { SessionAppearanceColorSchema } from '../sessions/organization/appearances.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
@@ -32,7 +32,7 @@ export const SessionOrganizationMoveOutputSchema = lazyZodSchema(() => z.discrim
 export type SessionOrganizationMoveOutput = z.infer<typeof SessionOrganizationMoveOutputSchema>;
 
 export const SessionOrganizationPinSetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SetSessionPinRequestSchema, {
-  sessionId: id.check(z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
+  sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
   serverId: z.optional(id),
 })));
 export type SessionOrganizationPinSetInput = z.infer<typeof SessionOrganizationPinSetInputSchema>;
@@ -82,14 +82,14 @@ function createSessionOrganizationMoveActionSpecs() {
   ] },
 }, {
   id: 'session.organization.pin.set', approval: {result: 'required'}, title: 'Set personal Session pin',
-  description: 'Set only the named personal list or Bot rail pin membership on the selected Home. Omitted surface means list. Rail additions require an existing Bot marker and never promote the Session. Ordering is shared across memberships.',
+  description: 'Set only the named personal list or Bot rail pin membership for each listed Session on the selected Home. Omitted surface means list. Rail additions require an existing Bot marker and never promote the Session. Ordering is shared across memberships. Each Session reports its own result; a refused Session never fails the others.',
   safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
   placements: [], bindings: { mcpToolName: 'session_organization_pin_set' },
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-  inputSchema: SessionOrganizationPinSetInputSchema, outputSchema: SetSessionPinResponseSchema,
-  serverTransport: { method: 'PUT', path: SESSION_ORGANIZATION_PIN_HTTP_PATH_V1 },
+  inputSchema: SessionOrganizationPinSetInputSchema, outputSchema: SessionOrganizationBatchResponseV1Schema,
+  serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'pin' },
   inputHints: { fields: [
-    { path: 'sessionId', title: 'Session', prompt: 'Which session?', widget: 'text', required: true },
+    { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
     { path: 'pinned', title: 'Pinned', widget: 'boolean', required: true },
     { path: 'surface', title: 'Pin surface', widget: 'select', options: [{ value: 'list', label: 'Session list' }, { value: 'rail', label: 'Bot rail' }] },
   ] },

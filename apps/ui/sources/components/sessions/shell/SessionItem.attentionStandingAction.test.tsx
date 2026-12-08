@@ -27,7 +27,7 @@ let SERVER_ID: string;
 const SESSION_ID = 'sess_standing';
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
-const standingPath = `/v2/session-organization/attention-standings/${SESSION_ID}`;
+const standingPath = '/v2/session-organization/batch';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -139,7 +139,7 @@ describe('SessionItem attention standing action', () => {
         await home.reset();
         SERVER_ID = await home.addHome({ name: 'Session Home', serverUrl: 'https://session-standing.test', accountId: 'u1' });
         home.answer(SERVER_ID, standingPath, {
-            body: { standing: { sessionId: SESSION_ID, standing: true, updatedAt: 1 } },
+            body: { results: [{ sessionId: SESSION_ID, ok: true, result: { standing: { sessionId: SESSION_ID, standing: true, updatedAt: 1 } } }] },
         });
     });
     afterEach(async () => {
@@ -202,7 +202,7 @@ describe('SessionItem attention standing action', () => {
         await flushHookEffects({ cycles: 40 });
 
         expect(home.requestsFor(standingPath)).toMatchObject([
-            { serverId: SERVER_ID, input: { standing: true } },
+            { serverId: SERVER_ID, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { standing: true } } } },
         ]);
         const { storage } = await import('@/sync/domains/state/storage');
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[buildSessionOrganizationSessionKey(SERVER_ID, SESSION_ID)])

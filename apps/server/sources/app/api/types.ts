@@ -47,6 +47,9 @@ export type RestrictedCredentialRouteSessionField =
 export type RestrictedCredentialRouteSessionSelector = RestrictedCredentialRouteSessionField
     | readonly ["query.sessionId", "query.sessionAccessSessionId"];
 
+/** A body field that names a non-empty list of Sessions; every listed Session is an operand. */
+export type RestrictedCredentialRouteSessionListField = "body.sessionIds";
+
 /** Exact request field that names the Machine an HTTP route acts on. */
 export type RestrictedCredentialRouteMachineField =
     | "body.machineId"
@@ -71,7 +74,7 @@ export type RestrictedCredentialRouteBinding =
     | Readonly<{ scope: 'session_managed_subtree'; session: 'body.underSessionId' }>
     | Readonly<{
         scope: "session";
-        session: RestrictedCredentialRouteSessionSelector;
+        session: RestrictedCredentialRouteSessionSelector | RestrictedCredentialRouteSessionListField;
         /** Other Session operands whose captured resource ceiling must also be proved. */
         additionalSessions?: readonly (RestrictedCredentialRouteSessionSelector
             | Readonly<{ field: RestrictedCredentialRouteSessionSelector; nullable: true }>)[];
@@ -100,6 +103,8 @@ declare module 'fastify' {
         apiTokenSessionAction?: ActionId;
         /** Exact semantic mode on the existing pending-delete route; unknown/combined values fail closed. */
         apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+        /** The batch route's Session operation, selected by `body.op.kind`; an unmapped kind names no operation and fails closed. */
+        apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
         /** Account Directory tokens are denied unless a Directory route opts in. */
         allowAccountDirectoryToken?: true;
         /** Released pre-provenance Home credentials are denied (403, never 401) when a route family opts out. */

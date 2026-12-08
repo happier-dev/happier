@@ -403,6 +403,11 @@ function requestsFor(path: string) {
     return httpMutations.filter(request => request.path === path);
 }
 
+function organizationRequestsFor(kind: 'pin' | 'tags' | 'folder') {
+    return requestsFor('/v2/session-organization/batch')
+        .filter(request => (request.body as { op?: { kind?: string } } | undefined)?.op?.kind === kind);
+}
+
 function expectSessionStoppedAt(serverId: string) {
     expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
         expect.objectContaining({ serverUrl: `https://${serverId}.example`, token: credentials.token,
@@ -643,32 +648,39 @@ describe('/session/[id]/info', () => {
                 createdSectionRows.push(folder);
                 return Response.json({ folder });
             }
-            const organization = /^\/v2\/session-organization\/(pins|tag-assignments|folder-assignments)\/([^/]+)$/.exec(url.pathname);
-            if (organization && method === 'PUT' && isPlainRecord(body)) {
-                const sessionId = decodeURIComponent(organization[2]!);
-                if (organization[1] === 'pins') return Response.json({ pin: body.pinned ? {
-                    sessionId, sortKey: body.sortKey ?? null, pinnedAt: 1,
-                    listPinned: body.surface !== 'rail', railPinned: body.surface === 'rail',
-                } : null });
-                if (organization[1] === 'tag-assignments') {
-                    const { MutateSessionTagAssignmentsRequestSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
-                    const input = MutateSessionTagAssignmentsRequestSchema.parse(body);
-                    const previous = buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId).tagAssignments
-                        .find(assignment => assignment.sessionId === sessionId)?.tagIds ?? [];
-                    const tagIds = 'tagIds' in input ? input.tagIds
-                        : [...new Set([...previous.filter(tagId => !input.removeTagIds.includes(tagId)), ...input.addTagIds])];
-                    return Response.json({ sessionId, tagIds });
-                }
-                if (organization[1] === 'folder-assignments') {
-                    // The real HTTP owner admits only this Account's destination definitions.
-                    if (typeof body.folderId === 'string' && !buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId)
-                        .folders.some(folder => folder.folderId === body.folderId)) {
-                        return Response.json({ error: 'not_found' }, { status: 404 });
+            if (url.pathname === '/v2/session-organization/batch' && method === 'POST' && isPlainRecord(body)) {
+                const batch = body as { sessionIds: string[]; op: { kind: 'pin' | 'attentionStanding' | 'tags' | 'folder'; request: Record<string, unknown> } };
+                const request = batch.op.request;
+                const results = [];
+                for (const sessionId of batch.sessionIds) {
+                    if (batch.op.kind === 'pin') {
+                        results.push({ sessionId, ok: true, result: { pin: request.pinned ? {
+                            sessionId, sortKey: request.sortKey ?? null, pinnedAt: 1,
+                            listPinned: request.surface !== 'rail', railPinned: request.surface === 'rail',
+                        } : null } });
+                    } else if (batch.op.kind === 'tags') {
+                        const { MutateSessionTagAssignmentsRequestSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
+                        const input = MutateSessionTagAssignmentsRequestSchema.parse(request);
+                        const previous = buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId).tagAssignments
+                            .find(assignment => assignment.sessionId === sessionId)?.tagIds ?? [];
+                        const tagIds = 'tagIds' in input ? input.tagIds
+                            : [...new Set([...previous.filter(tagId => !input.removeTagIds.includes(tagId)), ...input.addTagIds])];
+                        results.push({ sessionId, ok: true, result: { sessionId, tagIds } });
+                    } else if (batch.op.kind === 'folder') {
+                        // The real HTTP owner admits only this Account's destination definitions.
+                        if (typeof request.folderId === 'string' && !buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId)
+                            .folders.some(folder => folder.folderId === request.folderId)) {
+                            results.push({ sessionId, ok: false, error: 'invalid-request' });
+                            continue;
+                        }
+                        if (typeof request.folderId === 'string') organizationFolderAssignments[sessionId] = request.folderId;
+                        else delete organizationFolderAssignments[sessionId];
+                        results.push({ sessionId, ok: true, result: { sessionId, folderId: request.folderId } });
+                    } else {
+                        return null;
                     }
-                    if (typeof body.folderId === 'string') organizationFolderAssignments[sessionId] = body.folderId;
-                    else delete organizationFolderAssignments[sessionId];
                 }
-                return Response.json({ sessionId, folderId: body.folderId });
+                return Response.json({ results });
             }
             return null;
         });
@@ -1916,8 +1928,9 @@ describe('/session/[id]/info', () => {
             await executeSessionAction({ actionId: pinned ? 'ui.session.pin' : 'ui.session.unpin',
                 target: createSessionActionTarget({ session: mockSession, serverId: 'server-b', isPinned: !pinned }) });
         });
-        expect(requestsFor('/v2/session-organization/pins/session-1')).toEqual([expect.objectContaining({
-            serverUrl: 'https://server-b.example', method: 'PUT', body: expect.objectContaining({ pinned, surface: 'list' }),
+        expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
+            serverUrl: 'https://server-b.example', method: 'POST',
+            body: { sessionIds: ['session-1'], op: { kind: 'pin', request: expect.objectContaining({ pinned, surface: 'list' }) } },
         })]);
     });
 
@@ -1942,9 +1955,9 @@ describe('/session/[id]/info', () => {
 
         await screen.pressByTestIdAsync('session-info-session-pin');
         await settleSessionAction('ui.session.pin');
-        expect(requestsFor('/v2/session-organization/pins/session-1')).toEqual([expect.objectContaining({
-            serverUrl: 'https://server-b.example', method: 'PUT',
-            body: expect.objectContaining({ pinned: true }),
+        expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
+            serverUrl: 'https://server-b.example', method: 'POST',
+            body: { sessionIds: ['session-1'], op: { kind: 'pin', request: expect.objectContaining({ pinned: true }) } },
         })]);
 
         await screen.pressByTestIdAsync('session-info-session-tags-edit');
@@ -1952,8 +1965,9 @@ describe('/session/[id]/info', () => {
             await new Promise((resolve) => setTimeout(resolve, 0));
         });
         await screen.pressByTestIdAsync('session-tags-menu-item:fixture-tag-1');
-        await waitForHeaderMenuOutcome(() => expect(requestsFor('/v2/session-organization/tag-assignments/session-1')).toEqual([expect.objectContaining({
-            serverUrl: 'https://server-b.example', method: 'PUT', body: { addTagIds: [], removeTagIds: ['fixture-tag-1'] },
+        await waitForHeaderMenuOutcome(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
+            serverUrl: 'https://server-b.example', method: 'POST',
+            body: { sessionIds: ['session-1'], op: { kind: 'tags', request: { addTagIds: [], removeTagIds: ['fixture-tag-1'] } } },
         })]));
     });
 
@@ -1980,7 +1994,7 @@ describe('/session/[id]/info', () => {
         await act(async () => { await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(
             'common.error', 'action_account_scope_changed', [{ text: 'common.ok', style: 'cancel' }],
         )); });
-        expect(requestsFor('/v2/session-organization/pins/session-1')).toEqual([]);
+        expect(organizationRequestsFor('pin')).toEqual([]);
     });
 
     it('creates and files into the first Account Section without a Session workspace through the mounted chooser', async () => {
@@ -2004,8 +2018,9 @@ describe('/session/[id]/info', () => {
                     expect(createdSectionRows).toHaveLength(1);
                     const sectionId = createdSectionRows[0]!.folderId;
                     expect(createdSectionRows[0]!.display).toMatchObject({ t: 'plain', v: { name: 'First section' } });
-                    expect(requestsFor('/v2/session-organization/folder-assignments/session-1')).toEqual([
-                        expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'PUT', body: { folderId: sectionId } }),
+                    expect(organizationRequestsFor('folder')).toEqual([
+                        expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'POST',
+                            body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: sectionId } } } }),
                     ]);
                     expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
                         sessionAddressKey({ serverId: accountConnection!.serverId, sessionId: 'session-1' })
@@ -2046,7 +2061,7 @@ describe('/session/[id]/info', () => {
                 await waitForHeaderMenuOutcome(() => {
                     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'action_account_scope_changed',
                         [{ text: 'common.ok', style: 'cancel' }]);
-                    expect(requestsFor('/v2/session-organization/folder-assignments/session-1')).toEqual([]);
+                    expect(organizationRequestsFor('folder')).toEqual([]);
                 });
             } finally { await chooser.unmount(); }
         } finally { await screen.unmount(); }
@@ -2075,8 +2090,9 @@ describe('/session/[id]/info', () => {
                     });
                     expect(result).toMatchObject({ ok: false });
                 });
-                expect(requestsFor('/v2/session-organization/folder-assignments/session-1')).toEqual([
-                    expect.objectContaining({ serverUrl: 'https://server-1.example', body: { folderId: 'foreign-section' } }),
+                expect(organizationRequestsFor('folder')).toEqual([
+                    expect.objectContaining({ serverUrl: 'https://server-1.example',
+                        body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: 'foreign-section' } } } }),
                 ]);
                 const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot');
                 await act(async () => {
@@ -2172,13 +2188,14 @@ describe('/session/[id]/info', () => {
                         sessionAddressKey({ serverId: addressedHomeId, sessionId: 'session-1' })
                     ];
                     if (choice !== 'cancel') {
-                        expect(requestsFor('/v2/session-organization/folder-assignments/session-1')).toEqual([
-                            expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'PUT', body: { folderId: choice === 'select' ? 'folder-1' : null } }),
+                        expect(organizationRequestsFor('folder')).toEqual([
+                            expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'POST',
+                                body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: choice === 'select' ? 'folder-1' : null } } } }),
                         ]);
                         expect(assignment).toEqual({ sessionId: 'session-1', folderId: choice === 'select' ? 'folder-1' : null });
                         expect(network.credentialRequests).toContainEqual({ serverUrl: 'https://server-1.example', serverId: 'server-1' });
                     } else {
-                        expect(requestsFor('/v2/session-organization/folder-assignments/session-1')).toEqual([]);
+                        expect(organizationRequestsFor('folder')).toEqual([]);
                         expect(assignment).toEqual({ sessionId: 'session-1', folderId: 'folder-existing' });
                     }
                     expect(getStorage().getState().sessionOrganizationOptimisticRecords).toEqual({});

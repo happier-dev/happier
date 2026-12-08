@@ -294,7 +294,7 @@ import { invokeWorkflowAuthoringAction } from './workflowAuthoringAction';
 import { openSessionAuthoringDraft } from './sessionAuthoringOpenAction';
 import { setSessionSpaceMembership } from '../sessionOrganization/sessionSpaceMembership';
 import { invokeSessionListOrganizationAction } from '@/components/sessions/shell/drag/sessionListOrganizationAction';
-import { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationPin, writeSessionOrganizationAppearance, writeSessionOrganizationWorkspaceDisplay } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
+import { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationPins, writeSessionOrganizationAppearance, writeSessionOrganizationWorkspaceDisplay } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
 import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sessionTerminalActions';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -510,7 +510,7 @@ import { readSessionFollowRuleInputs, type SessionFollowReadInputs } from '@/syn
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 import { sessionReadStateAction } from '@/sync/api/session/sessionReadStateAction';
-import { executeSessionAttentionSetAction, setSessionAttentionStanding } from '@/sync/ops/sessionOrganization/setSessionAttentionStanding';
+import { executeSessionAttentionSetAction, setSessionAttentionStandings } from '@/sync/ops/sessionOrganization/setSessionAttentionStanding';
 import { createSessionManagerAction } from '@/sync/api/session/sessionManagerAction';
 import { createSessionBoardActionAdapter, prepareSessionBoardItemForUi } from '@/sync/api/session/sessionBoardActions';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -3110,16 +3110,16 @@ function deferActionPort<T>(create: () => T): () => T {
       else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
       return { status: 'applied' as const };
     },
-    sessionOrganizationPinSet: async ({ sessionId, request, serverId, signal }) => {
+    sessionOrganizationPinSet: async ({ sessionIds, request, serverId, signal }) => {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
       if (!serverId || !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
       throwIfAborted(signal);
       try {
-        return await writeSessionOrganizationPin({
+        return await writeSessionOrganizationPins({
           scope: createSessionOrganizationMutationScopeForAccount(accountContext),
-          sessionId,
+          sessionIds,
           ...request,
         });
       } catch (error) {
@@ -4773,11 +4773,11 @@ function deferActionPort<T>(create: () => T): () => T {
       return await withAccountLifetime(args.signal, signal => deliverSessionMessageToAccountPending({ ...args, signal }));
     },
 
-    sessionAttentionSet: async ({ sessionId, request, serverId }) => {
+    sessionAttentionSet: async ({ sessionIds, request, serverId }) => {
       try {
         return accountContext
-          ? await setSessionAttentionStanding({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionId, ...request })
-          : await executeSessionAttentionSetAction({ sessionId, request, serverId: serverId ?? null });
+          ? await setSessionAttentionStandings({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionIds, ...request })
+          : await executeSessionAttentionSetAction({ sessionIds, request, serverId: serverId ?? null });
       } catch (error) {
         if (error instanceof HappyError && error.code) return { ok: false, errorCode: error.code, error: error.message };
         throw error;

@@ -1,3 +1,4 @@
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -4903,7 +4904,7 @@ describe("external Action execution authorization", () => {
             expect(created).toMatchObject({ ok: true });
             if (!created.ok || !created.result || typeof created.result !== 'object' || !('section' in created.result)) throw new Error('Section setup failed');
             const section = SessionSectionV1Schema.parse(created.result.section);
-            expect(await executeSetup('session.section.set', { sessionId: member.id, sectionId: section.sectionId })).toMatchObject({ ok: true });
+            expect(await executeSetup('session.section.set', { sessionIds: [member.id], sectionId: section.sectionId })).toMatchObject({ ok: true });
             const input = actionId === 'session.delete' ? { sessionId: member.id } : { sectionId: section.sectionId };
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope, requestId: crypto.randomUUID(), input });
             // Account-placed Section roots retain the qualified PAT ingress used above;
@@ -5046,10 +5047,11 @@ describe("external Action execution authorization", () => {
                 expect(second).toMatchObject({ ok: true });
                 expect(await execute('session.sections.reorder', { sectionId: section.sectionId, beforeSectionId: null }))
                     .toMatchObject({ ok: true, result: { sectionId: section.sectionId } });
-                expect(await execute('session.section.set', { sessionId: member.id, sectionId: section.sectionId }))
-                    .toMatchObject({ ok: true, result: { sessionId: member.id, sectionId: section.sectionId, previousSectionId: null } });
-                expect(await execute('session.section.set', { sessionId: foreignSession.id, sectionId: section.sectionId }))
-                    .toMatchObject({ ok: false });
+                expect(await execute('session.section.set', { sessionIds: [member.id], sectionId: section.sectionId }))
+                    .toMatchObject({ ok: true, result: { results: [{ sessionId: member.id, ok: true, sectionId: section.sectionId, previousSectionId: null }] } });
+                // A foreign Session is refused either by signed admission or as its own result; it is never written.
+                const foreignAssignment = await execute('session.section.set', { sessionIds: [foreignSession.id], sectionId: section.sectionId });
+                expect(foreignAssignment.ok === false || JSON.stringify(foreignAssignment).includes('"ok":false')).toBe(true);
                 expect(await db.sessionFolderAssignment.findUnique({ where: { accountId_sessionId: {
                     accountId: fixture.account.id, sessionId: foreignSession.id } } })).toBeNull();
                 expect(await execute('session.sections.update', { sectionId: 'foreign-definition', name: 'No write' }))
@@ -8260,11 +8262,11 @@ describe("external Action execution authorization", () => {
         ['POST', '/v1/sessions/:id/public-share', {}],
         ['DELETE', '/v1/sessions/:id/public-share', undefined],
         ['POST', '/v1/public-shares', { subject: { kind: 'session', id: ':id' }, lookupId: 'scope-denial-test', keyDerivation: 'fragment_v1', encryptedDataKey: null }],
-        ['PUT', '/v2/session-organization/pins/:id', { pinned: false }],
-        ['PUT', '/v2/session-organization/attention-standings/:id', { standing: null }],
+        ['POST', '/v2/session-organization/batch', { op: { kind: 'pin', request: { pinned: false } } }],
+        ['POST', '/v2/session-organization/batch', { op: { kind: 'attentionStanding', request: { standing: null } } }],
         ['GET', '/v2/session-organization', undefined, 'https://denied.example.invalid'],
-        ['PUT', '/v2/session-organization/folder-assignments/:id', { folderId: null }],
-        ['PUT', '/v2/session-organization/tag-assignments/:id', { tagIds: [] }],
+        ['POST', '/v2/session-organization/batch', { op: { kind: 'folder', request: { folderId: null } } }],
+        ['POST', '/v2/session-organization/batch', { op: { kind: 'tags', request: { tagIds: [] } } }],
     ] as const)('preserves authentication errors on declared Session route %s %s', async (method, path, body, origin?: string) => {
         const fixture = await createFixture({ qualifiedPat: true });
         const outside = await db.session.create({ data: { accountId: fixture.account.id,
@@ -8290,6 +8292,7 @@ describe("external Action execution authorization", () => {
             const needsBodySession = path.startsWith('/v2/sessions/') && !path.includes(':id');
             const payload = body === undefined ? undefined : {
                 ...body, ...(needsBodySession ? { sessionId: outside.id } : {}),
+                ...(path === '/v2/session-organization/batch' ? { sessionIds: [outside.id] } : {}),
                 ...(path === '/v1/public-shares' ? { subject: { kind: 'session', id: outside.id } } : {}),
             };
             // Custody's query is schema-validated before authentication. Use the real key producer.
@@ -13153,7 +13156,7 @@ describe("external Action execution authorization", () => {
                     envelope, sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
         };
         try {
-            const input = actionId === 'session.attention.set' ? { sessionId: session.id, standing: false }
+            const input = actionId === 'session.attention.set' ? { sessionIds: [session.id], standing: false }
                 : SessionSpawnNewInputV2Schema.parse({ creationKey: crypto.randomUUID(),
                     executionTarget: { serverId: homeId, machineId: fixture.machine.id },
                     directory: { kind: 'path', path: '/workspace/agent-child' },
@@ -13179,9 +13182,9 @@ describe("external Action execution authorization", () => {
             const current = await app.inject({ method: 'POST', url: verifyPath, payload: verifyBody, headers: signedHeaders(verifyPath, 'POST', verifyBody) });
             expect(current.statusCode, current.body).toBe(200);
             if (actionId === 'session.attention.set') {
-                const path = `/v2/session-organization/attention-standings/${session.id}`;
-                const body = { standing: false };
-                const effect = await app.inject({ method: 'PUT', url: path, payload: body, headers: signedHeaders(path, 'PUT', body) });
+                const path = SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1;
+                const body = { sessionIds: [session.id], op: { kind: 'attentionStanding', request: { standing: false } } };
+                const effect = await app.inject({ method: 'POST', url: path, payload: body, headers: signedHeaders(path, 'POST', body) });
                 expect(effect.statusCode, effect.body).toBe(200);
                 expect(await db.sessionAttentionStanding.findUnique({ where: { accountId_sessionId: {
                     accountId: fixture.account.id, sessionId: session.id,
@@ -13190,6 +13193,46 @@ describe("external Action execution authorization", () => {
             const decision = await issue('approval.request.decide', { artifactId: 'agent-cannot-decide',
                 decision: 'approve', serverIdentityId: homeId });
             expect(decision.statusCode, decision.body).toBe(403);
+        } finally { await app.close(); }
+    });
+
+    it('binds a signed Session-list Action to its exact Session set', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const [sessionA, sessionB, sessionC] = await Promise.all([0, 1, 2].map(() => db.session.create({ data: {
+            accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } })));
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerSessionOrganizationRoutes);
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const actionId = 'session.attention.set';
+        try {
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(),
+                target: { kind: 'machine' as const, machineId: fixture.machine.id },
+                input: { sessionIds: [sessionB!.id, sessionA!.id], standing: false } };
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(root.binding.sessionIds).toEqual([sessionA!.id, sessionB!.id].sort());
+            const send = (sessionIds: readonly string[]) => {
+                const path = SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1;
+                const body = { sessionIds, op: { kind: 'attentionStanding', request: { standing: false } } };
+                return app.inject({ method: 'POST', url: path, payload: body, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                        effectActionId: actionId, target: root.binding.target, installationId: root.binding.installationId,
+                        requestId: root.binding.requestId, method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }),
+                } });
+            };
+            for (const refused of [[sessionA!.id, sessionC!.id], [sessionA!.id]]) {
+                const response = await send(refused);
+                expect({ status: response.statusCode, refusal: response.json().authorizationRefusal }, response.body).toEqual({ status: 401, refusal: 'resolved_target' });
+            }
+            expect(await db.sessionAttentionStanding.count({ where: { accountId: fixture.account.id } })).toBe(0);
+            const accepted = await send([sessionB!.id, sessionA!.id]);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect((await db.sessionAttentionStanding.findMany({ where: { accountId: fixture.account.id },
+                select: { sessionId: true } })).map(row => row.sessionId).sort()).toEqual([sessionA!.id, sessionB!.id].sort());
         } finally { await app.close(); }
     });
 

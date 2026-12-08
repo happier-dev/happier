@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
     upsertSessionOrganizationFolder: vi.fn(),
     upsertSessionOrganizationLabel: vi.fn(),
     upsertSessionOrganizationTag: vi.fn(),
-    setSessionTagAssignments: vi.fn(),
     randomUUID: vi.fn(),
 }));
 
@@ -32,7 +31,6 @@ vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
         upsertSessionOrganizationFolder: mocks.upsertSessionOrganizationFolder,
         upsertSessionOrganizationLabel: mocks.upsertSessionOrganizationLabel,
         upsertSessionOrganizationTag: mocks.upsertSessionOrganizationTag,
-        setSessionTagAssignments: mocks.setSessionTagAssignments,
     };
 });
 
@@ -70,7 +68,6 @@ describe('session organization display write ops', () => {
         mocks.upsertSessionOrganizationFolder.mockReset();
         mocks.upsertSessionOrganizationLabel.mockReset();
         mocks.upsertSessionOrganizationTag.mockReset();
-        mocks.setSessionTagAssignments.mockReset();
         mocks.randomUUID.mockReset();
         mocks.randomUUID.mockReturnValue('11111111-2222-4333-8444-555555555555');
         const { getStorage } = await import('@/sync/domains/state/storageStore');

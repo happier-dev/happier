@@ -147,6 +147,50 @@ describe('changesApplier', () => {
         expect(reads).toEqual({ settings: 1, profile: 2, savedSecretResources: 0 });
     });
 
+    it('re-reads only the named Sessions for pin and standing hints and keeps pin order with the organization snapshot', async () => {
+        const reads = { lists: 0, rowBatches: 0, rows: [] as string[], organization: [] as string[] };
+        const apply = (changes: ApiChangeEntry[]) => applyPlannedChangeActions({
+            planned: planSyncActionsFromChanges(changes, { isSessionListMember: () => true }),
+            credentials,
+            isSessionMessagesLoaded: () => false,
+            invalidate: {
+                sessions: async () => { reads.lists++; },
+                sessionRows: async (sessionIds) => { reads.rowBatches++; reads.rows.push(...sessionIds); },
+            },
+            refreshSessionOrganization: async (plan) => { reads.organization.push(plan.mode); },
+            invalidateMessagesForSession: async () => {},
+            invalidateScmStatusForSession: () => {},
+            applyTodoSocketUpdates: async () => {},
+            kvBulkGet: async () => ({ values: [] }),
+        });
+        const pin = (cursor: number, sessionIds?: string[]) => buildChange({ cursor, kind: 'account',
+            entityId: 'session-organization-pins',
+            hint: { sessionOrganization: true, scope: 'pins', ...(sessionIds ? { sessionIds } : {}) } });
+
+        // 149 single-Session pin hints, each applied as its own page.
+        const pinned = Array.from({ length: 149 }, (_, index) => `s-${index}`);
+        for (const [index, sessionId] of pinned.entries()) {
+            expect(await apply([pin(index + 1, [sessionId])])).toMatchObject({ status: 'complete' });
+        }
+        expect(reads.lists).toBe(0);
+        expect(reads.rowBatches).toBe(149);
+        expect(reads.rows).toEqual(pinned);
+        // Pin order lives in the organization snapshot every hint also refreshes.
+        expect(reads.organization).toEqual(Array(149).fill('snapshot'));
+
+        // One hint naming every Session is one row batch.
+        reads.rowBatches = 0;
+        reads.rows = [];
+        await apply([buildChange({ cursor: 200, kind: 'account', entityId: 'session-organization-attention-standings',
+            hint: { sessionOrganization: true, scope: 'attentionStandings', sessionIds: pinned } })]);
+        expect(reads).toMatchObject({ lists: 0, rowBatches: 1 });
+        expect([...reads.rows].sort()).toEqual([...pinned].sort());
+
+        // A hint that cannot name its rows keeps the full list refresh.
+        await apply([pin(201)]);
+        expect(reads.lists).toBe(1);
+    });
+
     it('checkpoints a hydrated session when its history reader deliberately defers newer content', async () => {
         let deferred = false;
         const result = await applyPlannedChangeActions({

@@ -6,6 +6,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/sessions/organization/batch";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("Session appearances PostgreSQL contract", () => {
     beforeAll(async () => {
@@ -113,13 +114,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         await app.ready();
         const headers = { "x-test-user-id": viewer.id };
         const reads = { directShares: 0, memberships: 0 };
-        const measure = async (method: "PUT", url: string, payload: unknown) => {
+        const measure = async (method: "POST" | "PUT", url: string, payload: object) => {
             reads.directShares = 0;
             reads.memberships = 0;
             // Access decisions read the viewer's own grants and memberships; the cursor lock's
             // Session-audience read (all recipients of the Session) is not an access decision.
             const stop = observePrismaRequests(db, { before(request) {
-                if (request.action !== "findMany" || !JSON.stringify(request.args).includes(viewer.id)) return;
+                if (request.action !== "findMany" || !(JSON.stringify(request.args, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value) ?? "").includes(viewer.id)) return;
                 if (request.model === "SessionGrant") reads.directShares += 1;
                 if (request.model === "TeamMembership") reads.memberships += 1;
             } });
@@ -132,23 +133,32 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             ] });
             await db.sessionGrant.create({ data: { sessionId: sharedSessionId, principalKind: "account", accountId: viewer.id,
                 createdByAccountId: owner.id, accessLevel: "view" } });
-            const gestures: ReadonlyArray<readonly [string, unknown]> = [
-                ["pins", { pinned: true }],
-                ["pins", { pinned: false }],
-                ["attention-standings", { standing: true }],
-                ["attention-standings", { standing: null }],
-                ["appearances", { display: { t: "plain", v: { color: "teal" } } }],
-                ["appearances", { display: null }],
-                ["tag-assignments", { tagIds: [] }],
+            // Pins, standings and tags travel through the batch route; appearances keep their own route.
+            const batchOp = (kind: string, request: object) => (sessionId: string) =>
+                ["POST", SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, { sessionIds: [sessionId], op: { kind, request } }] as const;
+            const appearance = (payload: object) => (sessionId: string) =>
+                ["PUT", `/v2/session-organization/appearances/${sessionId}`, payload] as const;
+            const gestures: ReadonlyArray<readonly [string, (sessionId: string) => readonly ["POST" | "PUT", string, object]]> = [
+                ["pin", batchOp("pin", { pinned: true })],
+                ["unpin", batchOp("pin", { pinned: false })],
+                ["standing", batchOp("attentionStanding", { standing: true })],
+                ["clear standing", batchOp("attentionStanding", { standing: null })],
+                ["appearance", appearance({ display: { t: "plain", v: { color: "teal" } } })],
+                ["clear appearance", appearance({ display: null })],
+                ["tags", batchOp("tags", { tagIds: [] })],
             ];
-            for (const [route, payload] of gestures) {
-                const response = await measure("PUT", `/v2/session-organization/${route}/${sharedSessionId}`, payload);
-                expect({ route, payload, status: response.statusCode }).toEqual({ route, payload, status: 200 });
-                expect({ route, payload, ...reads }).toEqual({ route, payload, directShares: 1, memberships: 1 });
+            for (const [route, build] of gestures) {
+                const [method, url, payload] = build(sharedSessionId);
+                const response = await measure(method, url, payload);
+                expect({ route, status: response.statusCode }).toEqual({ route, status: 200 });
+                if (method === "POST") expect({ route, ok: response.json().results[0].ok }).toEqual({ route, ok: true });
+                expect({ route, ...reads }).toEqual({ route, directShares: 1, memberships: 1 });
             }
-            for (const [route, payload] of gestures) {
-                const refused = await app.inject({ method: "PUT", url: `/v2/session-organization/${route}/${foreignSessionId}`, headers, payload });
-                expect({ route, payload, status: refused.statusCode }).toEqual({ route, payload, status: 404 });
+            for (const [route, build] of gestures) {
+                const [method, url, payload] = build(foreignSessionId);
+                const refused = await app.inject({ method, url, headers, payload });
+                expect({ route, refusal: method === "POST" ? refused.json().results[0] : refused.statusCode }).toEqual({ route,
+                    refusal: method === "POST" ? { sessionId: foreignSessionId, ok: false, error: "session-not-found" } : 404 });
             }
         } finally {
             await app.close();

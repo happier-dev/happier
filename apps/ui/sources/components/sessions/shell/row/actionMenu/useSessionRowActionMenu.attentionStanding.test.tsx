@@ -14,7 +14,7 @@ installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { useSessionRowActionMenu } = await import('./useSessionRowActionMenu');
 const SESSION_ID = 'session_1';
-const route = `/v2/session-organization/attention-standings/${SESSION_ID}`;
+const route = '/v2/session-organization/batch';
 let serverId: string;
 let previousState = storage.getState();
 
@@ -63,28 +63,28 @@ afterEach(async () => {
 
 describe('session row action menu attention standing', () => {
     it('renders Keep in Needs attention and commits standing when it is pressed', async () => {
-        home.answer(serverId, route, { body: { standing: { sessionId: SESSION_ID, standing: true, updatedAt: 7 } } });
+        home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: true, result: { standing: { sessionId: SESSION_ID, standing: true, updatedAt: 7 } } }] } });
         const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: false });
 
         expect(menu.getCurrent().moreMenuItems.map((item) => item.id))
             .toContain(SESSION_ACTION_SET_ATTENTION_STANDING_ID);
         await menu.getCurrent().handleMoreMenuSelect(SESSION_ACTION_SET_ATTENTION_STANDING_ID);
 
-        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { standing: true } }]);
+        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { standing: true } } } }]);
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[
             buildSessionOrganizationSessionKey(serverId, SESSION_ID)
         ]).toEqual({ sessionId: SESSION_ID, standing: true, updatedAt: 7 });
     });
 
     it('renders Remove from Needs attention for a standing session and clears it', async () => {
-        home.answer(serverId, route, { body: { standing: { sessionId: SESSION_ID, standing: false, updatedAt: 8 } } });
+        home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: true, result: { standing: { sessionId: SESSION_ID, standing: false, updatedAt: 8 } } }] } });
         const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true });
 
         expect(menu.getCurrent().moreMenuItems.map((item) => item.id))
             .toContain(SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID);
         await menu.getCurrent().handleMoreMenuSelect(SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID);
 
-        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { standing: false } }]);
+        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { standing: false } } } }]);
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[
             buildSessionOrganizationSessionKey(serverId, SESSION_ID)
         ]).toEqual({ sessionId: SESSION_ID, standing: false, updatedAt: 8 });
@@ -134,7 +134,7 @@ describe('session row action menu attention standing', () => {
         const { Modal } = await import('@/modal');
         const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
         const { SESSION_ATTENTION_CHANGED } = await import('@happier-dev/protocol/sessions/organization/standings');
-        home.answer(serverId, route, { status: 409, body: { error: SESSION_ATTENTION_CHANGED } });
+        home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: false, error: SESSION_ATTENTION_CHANGED }] } });
         const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true, agentStateVersion: 7 });
         const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
         try {
@@ -146,7 +146,7 @@ describe('session row action menu attention standing', () => {
             expect(await form.onSubmit({ remindAt })).toMatchObject({
                 ok: false, errorCode: SESSION_ATTENTION_CHANGED, error: SESSION_ATTENTION_CHANGED,
             });
-            expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { remindAt, expectedAgentStateVersion: 7 } }]);
+            expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { remindAt, expectedAgentStateVersion: 7 } } } }]);
             opened?.onRequestClose?.();
             await pending;
         } finally {
@@ -155,7 +155,7 @@ describe('session row action menu attention standing', () => {
     });
 
     it('clears the current reminder through the real standing mutation', async () => {
-        home.answer(serverId, route, { body: { standing: { sessionId: SESSION_ID, standing: false, updatedAt: 9 } } });
+        home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: true, result: { standing: { sessionId: SESSION_ID, standing: false, updatedAt: 9 } } }] } });
         const menu = await renderRowMenu({
             attentionStandingEnabled: true,
             attentionStanding: false,
@@ -165,7 +165,7 @@ describe('session row action menu attention standing', () => {
         expect(reminderItem?.submenu?.items.at(-1)?.id).toBe('attention-reminder:remove');
         await menu.getCurrent().handleMoreMenuSelect('attention-reminder:remove');
 
-        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { remindAt: null } }]);
+        expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { sessionIds: [SESSION_ID], op: { kind: 'attentionStanding', request: { remindAt: null } } } }]);
         expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[
             buildSessionOrganizationSessionKey(serverId, SESSION_ID)
         ]).toEqual({ sessionId: SESSION_ID, standing: false, updatedAt: 9 });

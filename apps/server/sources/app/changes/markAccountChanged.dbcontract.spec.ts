@@ -11,6 +11,7 @@ import { markAccountChanged, markAccountsChanged, markSessionAccountsChanged, ma
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
+import { markSessionOrganizationChanged } from '@/app/session/organization/changes';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { observeLazyPrismaQuery } from './accountPublicationContention.testkit';
@@ -141,6 +142,23 @@ describe("AccountChange coalescing database contract", () => {
         } finally {
             emitUpdate.mockRestore();
         }
+    });
+
+    it(`stamps each coalesced pin row with its predecessor and keeps it apart from other organization scopes on ${provider}`, async () => {
+        const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
+        const publish = async (scope: 'pins' | 'tagAssignments', sessionIds: string[]) =>
+            (await inTx(tx => markSessionOrganizationChanged(tx, { accountId: owner.id, scope, sessionIds }))).resolveCursor();
+        const readPins = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: owner.id, kind: 'account', entityId: 'session-organization-pins' },
+        }, select: { cursor: true, hint: true } });
+
+        const first = await publish('pins', ['s-1']);
+        await expect(readPins()).resolves.toEqual({ cursor: first,
+            hint: { sessionOrganization: true, scope: 'pins', sessionIds: ['s-1'] } });
+        const second = await publish('pins', ['s-2']);
+        await publish('tagAssignments', ['s-3']);
+        await expect(readPins()).resolves.toEqual({ cursor: second,
+            hint: { sessionOrganization: true, scope: 'pins', sessionIds: ['s-2'], previousOrganizationCursor: first } });
     });
 
     it('carries on each Account wake exactly the rows its transaction stored, from both publishers', async () => {

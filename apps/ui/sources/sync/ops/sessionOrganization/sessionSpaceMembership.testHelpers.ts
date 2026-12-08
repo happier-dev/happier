@@ -50,11 +50,13 @@ export async function fixture() {
         tags = [...tags, tag];
         return { body: { tag } };
     } });
-    homes.answer(serverId, 'PUT /v2/session-organization/tag-assignments/s', { select: input => {
-        const request = MutateSessionTagAssignmentsRequestSchema.parse(input);
+    homes.answer(serverId, 'POST /v2/session-organization/batch', { select: input => {
+        const { sessionIds, op } = input as { sessionIds: string[]; op: { kind: string; request: unknown } };
+        if (op.kind !== 'tags' || sessionIds.join() !== 's') throw new Error('Unexpected organization batch');
+        const request = MutateSessionTagAssignmentsRequestSchema.parse(op.request);
         assigned = 'tagIds' in request ? request.tagIds
             : [...new Set([...assigned.filter(id => !request.removeTagIds.includes(id)), ...request.addTagIds])];
-        return { body: { sessionId: 's', tagIds: assigned } };
+        return { body: { results: [{ sessionId: 's', ok: true, result: { sessionId: 's', tagIds: assigned } }] } };
     } });
     const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
     const execute = scopedHomeActionExecutor({ serverId, accountId });

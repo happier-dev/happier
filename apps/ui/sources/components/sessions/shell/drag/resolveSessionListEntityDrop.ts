@@ -101,7 +101,7 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     if (!target) return refuse('unavailable');
     if (target.disabled) return refuse('no-change');
     return { status: 'allowed', effect: { actionId: 'session.section.set', input: {
-        sessionId: params.item.address.sessionId, sectionId: target.folderId,
+        sessionIds: [params.item.address.sessionId], sectionId: target.folderId,
     }, preview: params.preview(target.folderId === null ? null : target.title) } };
 }
 
@@ -215,7 +215,7 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     const destinationFolderId = resolveSessionListDestinationFolderId(admission.source.metadata, destination.container);
     if (admission.source.metadata.kind === 'session' && admission.source.metadata.folderId !== destinationFolderId) {
         return { status: 'allowed', effect: { actionId: 'session.section.set', input: {
-            sessionId: admission.source.metadata.sessionId!, sectionId: destinationFolderId,
+            sessionIds: [admission.source.metadata.sessionId!], sectionId: destinationFolderId,
         }, preview: params.preview(admission) } };
     }
     const { sourceSnapshotSignature: _signature, ...semanticInput } = intent;

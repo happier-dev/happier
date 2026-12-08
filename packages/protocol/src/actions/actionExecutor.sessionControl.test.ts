@@ -813,14 +813,14 @@ describe('createActionExecutor (session control)', () => {
 
   it('executes delete and organization assignment through the existing Home HTTP owner', async () => {
     const homeDomainAction = vi.fn(async ({ actionId }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) =>
-      actionId === 'session.section.set' ? { sessionId: 's1', sectionId: null, previousSectionId: null }
-        : actionId === 'session.tags.set' ? { sessionId: 's1', tagIds: ['tag-1'] }
+      actionId === 'session.section.set' ? { results: [{ sessionId: 's1', ok: true, sectionId: null, previousSectionId: null }] }
+        : actionId === 'session.tags.set' ? { results: [{ sessionId: 's1', ok: true, result: { sessionId: 's1', tagIds: ['tag-1'] } }] }
           : { success: true });
     const executor = createExecutor({ homeDomainAction });
     for (const [actionId, input] of [
       ['session.delete', { sessionId: 's1' }],
-      ['session.section.set', { sessionId: 's1', sectionId: null }],
-      ['session.tags.set', { sessionId: 's1', tagIds: ['tag-1'] }],
+      ['session.section.set', { sessionIds: ['s1'], sectionId: null }],
+      ['session.tags.set', { sessionIds: ['s1'], tagIds: ['tag-1'] }],
     ] as const) {
       await expect(executor.execute(actionId, input, {
         surface: 'agent', serverId: 'home-1', defaultSessionId: 's1', actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.delete': ['agent'] } }),
@@ -848,8 +848,9 @@ describe('createActionExecutor (session control)', () => {
   it('binds parity Actions to the existing delete and organization routes', () => {
     for (const [actionId, input, request] of [
       ['session.delete', { sessionId: 's/1' }, { method: 'DELETE', path: '/v1/sessions/s%2F1', body: {} }],
-      ['session.tags.set', { sessionId: 's/1', tagIds: [] }, {
-        method: 'PUT', path: '/v2/session-organization/tag-assignments/s%2F1', body: { tagIds: [] },
+      ['session.tags.set', { sessionIds: ['s/1', 's2'], addTagIds: ['t'], removeTagIds: [] }, {
+        method: 'POST', path: '/v2/session-organization/batch',
+        body: { sessionIds: ['s/1', 's2'], op: { kind: 'tags', request: { addTagIds: ['t'], removeTagIds: [] } } },
       }],
     ] as const) {
       expect(bindHomeDomainActionHttpRequestV1(actionId, input)).toEqual(request);

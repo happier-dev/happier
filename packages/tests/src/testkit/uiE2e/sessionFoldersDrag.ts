@@ -1,6 +1,11 @@
 import { expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
+import {
+  SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
+  type SessionOrganizationBatchResponseV1,
+} from '@happier-dev/protocol/sessions/organization/batch';
+
 import { fetchJson } from '../http';
 import { mutateUiE2eLocalSettings } from './localSettingsStorage';
 import { gotoDomContentLoadedWithRetries } from './pageNavigation';
@@ -34,11 +39,6 @@ type SessionCreateResponse = {
   session?: {
     id?: string;
   };
-};
-
-type SessionFolderAssignmentSetResponse = {
-  sessionId?: string;
-  folderId?: string | null;
 };
 
 type ServerFeaturesIdentityResponse = {
@@ -263,19 +263,20 @@ export async function setSessionFolderAssignment(params: Readonly<{
   sessionId: string;
   folderId: string | null;
 }>): Promise<void> {
-  const res = await fetchJson<SessionFolderAssignmentSetResponse>(
-    `${params.baseUrl}/v2/session-organization/folder-assignments/${encodeURIComponent(params.sessionId)}`,
+  const res = await fetchJson<SessionOrganizationBatchResponseV1>(
+    `${params.baseUrl}${SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1}`,
     {
-      method: 'PUT',
+      method: 'POST',
       headers: {
         Authorization: `Bearer ${params.token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ folderId: params.folderId }),
+      body: JSON.stringify({ sessionIds: [params.sessionId], op: { kind: 'folder', request: { folderId: params.folderId } } }),
       timeoutMs: 20_000,
     },
   );
-  if (res.status !== 200 || res.data?.sessionId !== params.sessionId) {
+  const entry = res.data?.results?.[0];
+  if (res.status !== 200 || entry?.sessionId !== params.sessionId || entry.ok !== true) {
     throw new Error(`Failed to set folder assignment for ${params.sessionId} (status=${res.status})`);
   }
 }

@@ -113,6 +113,7 @@ import {
 import { createSessionActionInfoItemProps } from '@/components/sessions/actions/sessionActionPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { projectSingleSessionActionResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { sessionSetManualReadStateWithServerScope } from '@/sync/ops/sessionReadState';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -772,7 +773,7 @@ function SessionInfoContent({
       actionId: attentionStandingActionId,
       target: sessionActionTarget,
       context: { operations: { setAttentionStanding: async (sessionId, standing) => {
-        const result = await sessionActions.execute('session.attention.set', { sessionId, standing });
+        const result = projectSingleSessionActionResult(await sessionActions.execute('session.attention.set', { sessionIds: [sessionId], standing }));
         requireActionSuccess(result);
         return { success: true };
       } } },
@@ -790,9 +791,9 @@ function SessionInfoContent({
       context: {
         operations: {
           setPinned: async (_sessionId, pinned) => {
-            const result = await sessionActions.execute('session.organization.pin.set', {
-              sessionId: session.id, pinned, surface: 'list',
-            });
+            const result = projectSingleSessionActionResult(await sessionActions.execute('session.organization.pin.set', {
+              sessionIds: [session.id], pinned, surface: 'list',
+            }));
             requireActionSuccess(result);
           },
         },

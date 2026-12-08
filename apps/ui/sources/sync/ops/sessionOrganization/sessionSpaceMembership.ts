@@ -10,6 +10,8 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
 import { createSessionOrganizationOpaqueId } from './sessionOrganizationIdAllocation';
 import { upsertSessionTag } from './upsertSessionTag';
+import { SetSessionTagAssignmentsResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { requireSingleSessionOrganizationResult } from './sessionOrganizationBatch';
 import { setSessionTagAssignments } from './setSessionTagAssignments';
 
 type Failure = Readonly<{ ok: false; errorCode: string; error: string }>;
@@ -137,9 +139,9 @@ export async function setSessionSpaceMembership(args: Readonly<{ input: SessionS
             const addTagIds = added?.ok ? [added.tagId] : [];
             const removeTagIds = sourceTags.tags.map(tag => tag.tagId).filter(tagId => !addTagIds.includes(tagId));
             ownDestination.assertCurrent();
-            const response = await setSessionTagAssignments({ credentials: ownDestination.credentials,
-                serverId: ownDestination.serverId, requestAtEndpoint: ownDestination.request,
-                assertCurrent: ownDestination.assertCurrent, sessionId: input.sessionId, addTagIds, removeTagIds });
+            const response = SetSessionTagAssignmentsResponseSchema.parse(requireSingleSessionOrganizationResult(await setSessionTagAssignments({
+                credentials: ownDestination.credentials, serverId: ownDestination.serverId, requestAtEndpoint: ownDestination.request,
+                assertCurrent: ownDestination.assertCurrent, sessionIds: [input.sessionId], addTagIds, removeTagIds })));
             return { ok: true, result: { ...response, operation: input.operation, spaceId: input.spaceId,
                 smartMatchMayRemain: input.operation !== 'add' && source?.membership?.mode !== 'manual_only' } };
         });

@@ -206,7 +206,7 @@ describe('Project Session roster paging', () => {
             const beforeRowWrite = reads.length;
             await act(async () => publishHomeAccountChange(home, ['unrelated-session'], {
                 changeKinds: ['session'], sessionListQueryAffects: 'structural',
-                sessionListRowFacets: { attention: true, metadata: false, activity: true } }));
+                sessionListRowFacets: { attention: true, metadata: false, activity: true, organization: false } }));
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
             expect(reads.length - beforeRowWrite).toBe(0);
 

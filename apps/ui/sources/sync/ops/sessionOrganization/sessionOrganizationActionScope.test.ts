@@ -4,6 +4,7 @@ import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSes
 import {
     type SessionOrganizationFolder} from '@happier-dev/protocol/sessions/organization/folders';
 import { type SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
+import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchOpV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -14,6 +15,21 @@ installHomeGovernanceBoundaries(home);
 // Charge the real executor graph's cold transform to collection, not an operation timeout.
 await import('@/sync/ops/actions/defaultActionExecutor');
 beforeEach(async () => { await home.reset(); });
+
+/** The Home's batch route: each named Session is answered by the fake for the batch's op kind. */
+function batchAnswer(
+    answers: Readonly<Partial<Record<SessionOrganizationBatchOpV1['kind'], (sessionId: string, request: unknown) => unknown>>>,
+    respondAfter?: Promise<void>,
+) {
+    return { select: (input: unknown) => {
+        const { sessionIds, op } = SessionOrganizationBatchRequestV1Schema.parse(input);
+        const answer = answers[op.kind];
+        if (!answer) throw new Error(`Unexpected organization batch ${op.kind}`);
+        return { body: { results: sessionIds.map(sessionId => ({ sessionId, ok: true, result: answer(sessionId, op.request) })) },
+            ...(respondAfter ? { respondAfter } : {}) };
+    } };
+}
+const BATCH_ROUTE = 'POST /v2/session-organization/batch';
 afterEach(() => standardCleanup());
 
 describe('Session organization Action scope', () => {
@@ -87,16 +103,16 @@ describe('Session organization Action scope', () => {
         let assignmentWrites = 0;
         home.answer(serverId, 'GET /v2/session-organization', { status: 404, body: { error: 'Not found' } });
         // Characterize an unavailable read independently of an otherwise reachable mutation leaf.
-        home.answer(serverId, 'PUT /v2/session-organization/folder-assignments/session-a', { select: () => {
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: sessionId => {
             assignmentWrites += 1;
-            return { body: { sessionId: 'session-a', folderId: 'destination' } };
-        } });
+            return { sessionId, folderId: 'destination' };
+        } }));
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const execute = scopedHomeActionExecutor({ serverId, accountId });
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const };
         expect(await execute('session.sections.list', {}, context))
             .toMatchObject({ ok: false, errorCode: 'section_membership_unavailable' });
-        expect(await execute('session.section.set', { sessionId: 'session-a', sectionId: 'destination' }, context))
+        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId: 'destination' }, context))
             .toMatchObject({ ok: false, errorCode: 'section_membership_unavailable' });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
@@ -114,16 +130,16 @@ describe('Session organization Action scope', () => {
             schemaVersion: 1, version: 1, pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [], folders: [],
             folderAssignments: sectionId ? [{ sessionId: 'session-a', folderId: sectionId }] : [],
         } } }) });
-        home.answer(serverId, 'PUT /v2/session-organization/folder-assignments/session-a', { select: input => {
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => {
             assignmentWrites += 1;
             sectionId = SetSessionFolderAssignmentRequestSchema.parse(input).folderId;
-            return { body: { sessionId: 'session-a', folderId: sectionId } };
-        } });
+            return { sessionId, folderId: sectionId };
+        } }));
         const { readAcknowledgedActionResult } = await import('@/components/approvals/actionResultFacts');
         const { executeAcknowledgedActionInverse } = await import('@/sync/ops/actions/executeAcknowledgedActionInverse');
-        const fact = readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
-            sessionId: 'session-a', sectionId: 'destination', previousSectionId: null,
-        } })!;
+        const fact = readAcknowledgedActionResult({ actionId: 'session.section.set', result: { results: [{
+            sessionId: 'session-a', ok: true, sectionId: 'destination', previousSectionId: null,
+        }] } })!;
         expect(home.requests.filter(row => row.path.startsWith('/v2/session-organization'))).toHaveLength(0);
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
             .toMatchObject({ ok: true, result: { sessionId: 'session-a', sectionId: null } });
@@ -165,12 +181,12 @@ describe('Session organization Action scope', () => {
             folders = [...folders.filter(current => current.folderId !== folder.folderId), folder];
             return { body: { folder } };
         } });
-        home.answer(serverId, 'PUT /v2/session-organization/folder-assignments/session-a', { select: input => {
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => {
             const request = SetSessionFolderAssignmentRequestSchema.parse(input);
-            if (request.folderId === null) assignments.delete('session-a');
-            else assignments.set('session-a', request.folderId);
-            return { body: { sessionId: 'session-a', folderId: request.folderId } };
-        } });
+            if (request.folderId === null) assignments.delete(sessionId);
+            else assignments.set(sessionId, request.folderId);
+            return { sessionId, folderId: request.folderId };
+        } }));
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const execute = scopedHomeActionExecutor({ serverId, accountId });
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const };
@@ -179,8 +195,8 @@ describe('Session organization Action scope', () => {
         const sectionId = folders[0]!.folderId;
         expect(await execute('session.sections.update', { sectionId, name: 'Release' }, context))
             .toMatchObject({ ok: true, result: { section: { displayState: { value: { name: 'Release', icon: 'rocket-outline' } } } } });
-        expect(await execute('session.section.set', { sessionId: 'session-a', sectionId }, context))
-            .toEqual({ ok: true, result: { sessionId: 'session-a', sectionId, previousSectionId: null } });
+        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId }, context))
+            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, sectionId, previousSectionId: null }] } });
         // Historical QA rows have the same nullable display admitted by 0.2's
         // physical folder DTO; the host must not confuse absent text with lost bytes.
         const retained = ['qa-live2-intake', 'qa-live2-questions', 'qa-live3b-intake', 'qa-live3b-questions']
@@ -197,8 +213,8 @@ describe('Session organization Action scope', () => {
         expect(folders.filter(folder => retained.some(row => row.folderId === folder.folderId))
             .map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder))
             .toEqual(retained.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder));
-        expect(await execute('session.section.set', { sessionId: 'session-a', sectionId: null }, context))
-            .toEqual({ ok: true, result: { sessionId: 'session-a', sectionId: null, previousSectionId: sectionId } });
+        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId: null }, context))
+            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, sectionId: null, previousSectionId: sectionId }] } });
         const namedSection = folders.find(folder => folder.folderId === sectionId)!;
         folders.push({ ...namedSection, folderId: 'legacy-child', folderKey: 'legacy-child-key',
             parentFolderId: sectionId, parentFolderKey: namedSection.folderKey,
@@ -234,15 +250,11 @@ describe('Session organization Action scope', () => {
             tagAssignments: [], orderEntries: [], labels: [],
         } } });
         const writes: string[] = [];
-        home.answer(serverId, 'PUT /v2/session-organization/tag-assignments/source', { select: () => {
-            writes.push('tags'); return { body: { sessionId: 'source', tagIds: [] } };
-        } });
-        home.answer(serverId, 'PUT /v2/session-organization/folder-assignments/source', { select: () => {
-            writes.push('section'); return { body: { sessionId: 'source', folderId: 'folder-a' } };
-        } });
-        home.answer(serverId, 'PUT /v2/session-organization/attention-standings/source', { select: () => {
-            writes.push('attention'); return { body: { standing: { sessionId: 'source', standing: true, updatedAt: 1 } } };
-        } });
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({
+            tags: sessionId => { writes.push('tags'); return { sessionId, tagIds: [] }; },
+            folder: sessionId => { writes.push('section'); return { sessionId, folderId: 'folder-a' }; },
+            attentionStanding: sessionId => { writes.push('attention'); return { standing: { sessionId, standing: true, updatedAt: 1 } }; },
+        }));
         home.answer(serverId, 'POST /v2/session-organization/tags', { select: input => {
             writes.push('create-tag');
             const request = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
@@ -252,8 +264,8 @@ describe('Session organization Action scope', () => {
                 archivedAt: null, createdAt: 1, updatedAt: 1 } } };
         } });
         await expect(writeSessionOrganizationFolderAssignment({ scope: resolved.scope, sessionId: 'source', folderId: 'folder-a' })).rejects.toThrow();
-        await expect(writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionId: 'source', tags: [] })).rejects.toThrow();
-        await expect(writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionId: 'source', tags: ['New'] })).rejects.toThrow();
+        await expect(writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: [] })).rejects.toThrow();
+        await expect(writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['New'] })).rejects.toThrow();
         const { sessionSetAttentionStandingWithServerScope } = await import('./setSessionAttentionStanding');
         expect(await sessionSetAttentionStandingWithServerScope('source', true, { serverId })).toMatchObject({ success: false });
         expect(writes).toEqual([]);
@@ -276,29 +288,73 @@ describe('Session organization Action scope', () => {
             tags = [...tags, tag];
             return { body: { tag } };
         } });
-        home.answer(serverId, 'PUT /v2/session-organization/tag-assignments/source', { select: input => {
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ tags: (sessionId, input) => {
             const mutation = MutateSessionTagAssignmentsRequestSchema.parse(input);
             assigned = 'tagIds' in mutation ? mutation.tagIds : [...new Set([
                 ...assigned.filter(id => !mutation.removeTagIds.includes(id)), ...mutation.addTagIds,
             ])];
-            return { body: { sessionId: 'source', tagIds: assigned } };
-        } });
+            return { sessionId, tagIds: assigned };
+        } }));
         const { resolveSessionOrganizationMutationScope, writeSessionOrganizationTagLabels } = await import('./sessionOrganizationMutationOwner');
         const resolved = await resolveSessionOrganizationMutationScope(serverId);
         if (!resolved.ok) throw new Error('Expected tags scope');
-        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionId: 'source', tags: ['Existing', 'New'] });
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['Existing', 'New'] });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
         expect(tags).toHaveLength(2);
         const expectedIds = tags.map(tag => tag.tagId);
         expect(getStorage().getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, 'source')])
             .toEqual({ sessionId: 'source', tagIds: expectedIds });
-        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionId: 'source', tags: ['Existing', 'New'] });
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['Existing', 'New'] });
         expect(tags).toHaveLength(2);
         const definitions = home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v2/session-organization');
         expect(definitions).toHaveLength(2);
         expect(new URL(definitions[0]!.path, definitions[0]!.serverUrl).searchParams.get('includeFolders')).toBe('false');
     });
+    it('adds and removes tag labels as deltas without overwriting tags assigned elsewhere', async () => {
+        const serverId = await home.addHome({ name: 'Delta Home', serverUrl: 'https://delta-home.example', accountId: 'account-delta' });
+        const label = (tagId: string, text: string): SessionOrganizationTag => ({ tagId, tagKey: tagId, sortKey: null,
+            display: { t: 'plain', v: { label: text } }, archivedAt: null, createdAt: 1, updatedAt: 1 });
+        let tags: SessionOrganizationTag[] = [label('existing', 'Existing'), label('other', 'Other')];
+        // Another device assigned "Other" after this list read the row.
+        let assigned: string[] = ['existing', 'other'];
+        const mutations: unknown[] = [];
+        home.answer(serverId, 'GET /v2/session-organization', { select: () => ({ body: { snapshot: {
+            schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags,
+            tagAssignments: [{ sessionId: 'source', tagIds: assigned }], orderEntries: [], labels: [],
+        } } }) });
+        home.answer(serverId, 'POST /v2/session-organization/tags', { select: input => {
+            const request = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
+            if (!request.tagId || !request.tagKey) throw new Error('Expected allocated tag identity');
+            const tag: SessionOrganizationTag = { ...request, tagId: request.tagId, tagKey: request.tagKey,
+                sortKey: request.sortKey ?? null, display: request.display ?? null, archivedAt: null, createdAt: 2, updatedAt: 2 };
+            tags = [...tags, tag];
+            return { body: { tag } };
+        } });
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ tags: (sessionId, input) => {
+            const mutation = MutateSessionTagAssignmentsRequestSchema.parse(input);
+            mutations.push(mutation);
+            assigned = 'tagIds' in mutation ? mutation.tagIds : [...new Set([
+                ...assigned.filter(id => !mutation.removeTagIds.includes(id)), ...mutation.addTagIds,
+            ])];
+            return { sessionId, tagIds: assigned };
+        } }));
+        const { resolveSessionOrganizationMutationScope, writeSessionOrganizationTagLabels } = await import('./sessionOrganizationMutationOwner');
+        const resolved = await resolveSessionOrganizationMutationScope(serverId);
+        if (!resolved.ok) throw new Error('Expected delta scope');
+
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['New'], mode: 'add' });
+        const created = tags.find(tag => tag.tagId !== 'existing' && tag.tagId !== 'other')!;
+        expect(mutations).toEqual([{ addTagIds: [created.tagId], removeTagIds: [] }]);
+        expect(assigned).toEqual(['existing', 'other', created.tagId]);
+
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['Existing', 'Missing'], mode: 'remove' });
+        expect(mutations.at(-1)).toEqual({ addTagIds: [], removeTagIds: ['existing'] });
+        expect(assigned).toEqual(['other', created.tagId]);
+        // Removing an unknown label never creates a tag.
+        expect(tags).toHaveLength(3);
+    });
+
     it('returns the published unavailable result when the captured Account retires before dispatch', async () => {
         const serverId = await home.addHome({ name: 'Retired Home', serverUrl: 'https://retired-home.example', accountId: 'account-a' });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -324,14 +380,16 @@ describe('Session organization Action scope', () => {
         getStorage().getState().applySessionFolderAssignments(serverId, [{ sessionId: 'session-a', folderId: null }]);
         const started = createDeferred<void>();
         const response = createDeferred<void>();
-        home.answer(serverId, kind === 'order' ? 'PUT /v2/session-organization/order' : 'PUT /v2/session-organization/folder-assignments/session-a', {
+        const folderBatch = batchAnswer({ folder: (sessionId, input) => ({ sessionId,
+            folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId }) }, response.promise);
+        home.answer(serverId, kind === 'order' ? 'PUT /v2/session-organization/order' : BATCH_ROUTE, {
             select: input => {
                 started.resolve();
                 if (kind === 'order') {
                     const request = ReorderSessionOrganizationRequestSchema.parse(input);
                     return { body: { orderEntries: request.entries.map(entry => ({ ...entry, scopeKind: request.scopeKind, scopeKey: request.scopeKey })) }, respondAfter: response.promise };
                 }
-                return { body: { sessionId: 'session-a', folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId }, respondAfter: response.promise };
+                return folderBatch.select(input);
             },
         });
         const { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationGroupOrder } = await import('./sessionOrganizationMutationOwner');
@@ -343,7 +401,7 @@ describe('Session organization Action scope', () => {
             next: { project: [itemKey] },
             orderItemAddressByItemKey: { [itemKey]: { itemKind: 'session', serverId, sessionId: 'session-a' } },
         }) : createSessionOrganizationResourceAction(account)({ actionId: 'session.section.set',
-            input: { sessionId: 'session-a', sectionId: 'folder-a' }, context: {} });
+            input: { sessionIds: ['session-a'], sectionId: 'folder-a' }, context: {} });
         const result = writing.then(() => 'completed', () => 'retired');
         await started.promise;
         await home.switchAccount(serverId, 'account-b');
@@ -388,9 +446,8 @@ describe('Session organization Action scope', () => {
     });
     it('projects the section-set acknowledgement and captured prior membership through the scoped writer', async () => {
         const serverId = await home.addHome({ name: 'Folder Home', serverUrl: 'https://folder-home.example', accountId: 'account-a' });
-        home.answer(serverId, 'PUT /v2/session-organization/folder-assignments/session-a', {
-            select: input => ({ body: { sessionId: 'session-a', folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId } }),
-        });
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => ({ sessionId,
+            folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId }) }));
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -398,8 +455,8 @@ describe('Session organization Action scope', () => {
         const { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } = await import('./sessionOrganizationAction');
         expect(isSessionOrganizationResourceAction('session.section.set')).toBe(true);
         const execute = createSessionOrganizationResourceAction(account);
-        expect(await execute({ actionId: 'session.section.set', input: { sessionId: 'session-a', sectionId: 'folder-a' }, context: {} }))
-            .toEqual({ sessionId: 'session-a', sectionId: 'folder-a', previousSectionId: 'previous' });
+        expect(await execute({ actionId: 'session.section.set', input: { sessionIds: ['session-a'], sectionId: 'folder-a' }, context: {} }))
+            .toEqual({ results: [{ sessionId: 'session-a', ok: true, sectionId: 'folder-a', previousSectionId: 'previous' }] });
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization');
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, 'session-a')])
             .toEqual(expect.objectContaining({ sessionId: 'session-a', folderId: 'folder-a' }));

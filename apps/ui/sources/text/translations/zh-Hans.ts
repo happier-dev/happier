@@ -10614,10 +10614,12 @@ export const zhHans: TranslationStructure = {
     selectionTagsPromptMessage: '用逗号分隔标签。',
     selectionTagsPlaceholder: '标签一, 标签二',
     selectionCancelA11yLabel: '取消会话选择',
-    selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+    selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed}/${total}`,
     selectionCancelRunningA11yLabel: '取消所选会话操作',
-    selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-    selectionDismissResultA11yLabel: '关闭所选会话操作结果',
+    selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) =>
+        [action, ...[succeeded > 0 ? `完成 ${succeeded}` : null, failed > 0 ? `失败 ${failed}` : null, skipped > 0 ? `跳过 ${skipped}` : null, cancelled > 0 ? `已取消 ${cancelled}` : null].filter(Boolean)].join(' · '),
+    selectionStop: '停止',
+    selectionSelectFailed: '选择失败项',
     selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
     selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
 

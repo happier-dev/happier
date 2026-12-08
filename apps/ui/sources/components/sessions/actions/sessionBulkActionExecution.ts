@@ -16,6 +16,7 @@ import {
     type SessionBulkActionRequest,
     type SessionBulkActionTarget,
     type SessionBulkActionTargetResult,
+    type SessionBulkGroupOutcome,
     type SessionBulkMutationResult,
     type SessionBulkReadState,
     type SessionBulkServerGroup,
@@ -31,9 +32,11 @@ export {
     type SessionBulkActionRequest,
     type SessionBulkActionTarget,
     type SessionBulkActionTargetResult,
+    type SessionBulkGroupOutcome,
     type SessionBulkMutationResult,
     type SessionBulkReadState,
     type SessionBulkServerGroup,
+    type SessionBulkTagChange,
 } from './sessionBulkActionTypes';
 
 const DEFAULT_CONCURRENCY_LIMIT = 4;
@@ -98,7 +101,6 @@ function buildExecutionResult(params: Readonly<{
     const failed = params.results.filter((entry) => entry.status === 'failed');
     const skipped = params.results.filter((entry) => entry.status === 'skipped');
     const cancelled = params.results.filter((entry) => entry.status === 'cancelled');
-    const remainingSelectedKeys = [...failed, ...skipped, ...cancelled].map((entry) => entry.target.key);
 
     return {
         actionId: params.actionId,
@@ -108,7 +110,6 @@ function buildExecutionResult(params: Readonly<{
         failed,
         skipped,
         cancelled,
-        remainingSelectedKeys,
         progress: params.progress,
     };
 }
@@ -205,6 +206,88 @@ async function executeNetworkTargets(params: Readonly<{
     });
 }
 
+/**
+ * Runs one batch call per Home. Ineligible targets settle as skipped without joining the call;
+ * eligible targets start together, and each settles from its own Session's outcome. A call that
+ * throws fails only its own Home's targets; cancellation is honoured before each Home's call.
+ */
+async function executeBatchedNetworkTargets(params: Readonly<{
+    actionId: SessionBulkActionId;
+    targets: readonly SessionBulkActionTarget[];
+    context: SessionBulkActionExecutionContext;
+    skipReason?: (target: SessionBulkActionTarget) => Readonly<{ reasonCode: string; reason: string }> | null;
+    runGroup: (group: SessionBulkServerGroup) => Promise<readonly SessionBulkGroupOutcome[]>;
+    failureFallback: string;
+}>): Promise<SessionBulkActionExecutionResult> {
+    const groups = groupSessionBulkTargetsByServer(params.targets);
+    const orderedTargets = groups.flatMap((group) => group.targets);
+    const tracker = createSessionBulkActionProgressTracker({
+        total: orderedTargets.length,
+        onProgress: params.context.onProgress,
+    });
+    const resultByTarget = new Map<SessionBulkActionTarget, SessionBulkActionTargetResult>();
+    const settle = (result: SessionBulkActionTargetResult) => {
+        resultByTarget.set(result.target, result);
+        if (result.status === 'succeeded') tracker.succeed();
+        else if (result.status === 'skipped') tracker.skip();
+        else if (result.status === 'cancelled') tracker.cancel();
+        else tracker.fail();
+    };
+
+    const tasks = groups.map((group) => async (): Promise<void> => {
+        const eligible: SessionBulkActionTarget[] = [];
+        for (const target of group.targets) {
+            const skip = params.skipReason?.(target) ?? null;
+            if (!skip) {
+                eligible.push(target);
+                continue;
+            }
+            tracker.start();
+            settle(createTargetResult(target, 'skipped', skip));
+        }
+        if (eligible.length === 0) return;
+        if (params.context.cancelSignal?.isCancelled()) {
+            for (const target of eligible) {
+                tracker.cancel();
+                resultByTarget.set(target, createTargetResult(target, 'cancelled', { reasonCode: 'cancelled', reason: 'Cancelled' }));
+            }
+            return;
+        }
+        // The batch carries each Session once; mirrored rows of one Session share its outcome.
+        const callTargets = [...new Map(eligible.map((target) => [target.sessionId, target])).values()];
+        for (const _target of eligible) tracker.start();
+        let outcomes: ReadonlyMap<string, SessionBulkGroupOutcome>;
+        try {
+            outcomes = new Map((await params.runGroup({ serverId: group.serverId, targets: callTargets }))
+                .map((outcome) => [outcome.sessionId, outcome]));
+        } catch (error) {
+            const reason = reasonFromUnknown(error, params.failureFallback);
+            for (const target of eligible) settle(createTargetResult(target, 'failed', { reason }));
+            return;
+        }
+        for (const target of eligible) {
+            const outcome = outcomes.get(target.sessionId);
+            if (outcome?.ok) {
+                settle(createTargetResult(target, 'succeeded'));
+                continue;
+            }
+            settle(createTargetResult(target, 'failed', {
+                reasonCode: outcome ? outcome.code : 'outcome_unknown',
+                reason: (outcome && outcome.reason) || params.failureFallback,
+            }));
+        }
+    });
+
+    await runTasksWithLimit(tasks, normalizeConcurrencyLimit(params.context.concurrencyLimit));
+
+    return buildExecutionResult({
+        actionId: params.actionId,
+        targetCount: orderedTargets.length,
+        results: orderedTargets.map((target) => resultByTarget.get(target)!),
+        progress: tracker.snapshot(),
+    });
+}
+
 function requireOperation<T>(
     operation: T | undefined,
     name: string,
@@ -220,20 +303,15 @@ async function executePinAction(params: Readonly<{
     targets: readonly SessionBulkActionTarget[];
     context: SessionBulkActionExecutionContext;
 }>): Promise<SessionBulkActionExecutionResult> {
-    const setSessionPin = requireOperation(
-        params.context.setSessionPin,
-        'setSessionPin',
-    );
+    const setSessionPins = requireOperation(params.context.setSessionPins, 'setSessionPins');
     const pinned = params.actionId === SESSION_BULK_ACTION_IDS.pin;
 
-    return executeNetworkTargets({
+    return executeBatchedNetworkTargets({
         actionId: params.actionId,
         targets: params.targets,
         context: params.context,
-        runTarget: async (target) => {
-            await setSessionPin({ target, pinned });
-            return createTargetResult(target, 'succeeded');
-        },
+        failureFallback: 'Failed to update session pin',
+        runGroup: (group) => setSessionPins({ ...group, pinned }),
     });
 }
 
@@ -242,31 +320,27 @@ async function executeAttentionStandingAction(params: Readonly<{
     targets: readonly SessionBulkActionTarget[];
     context: SessionBulkActionExecutionContext;
 }>): Promise<SessionBulkActionExecutionResult> {
-    const setSessionAttentionStanding = requireOperation(
-        params.context.setSessionAttentionStanding,
-        'setSessionAttentionStanding',
+    const setSessionAttentionStandings = requireOperation(
+        params.context.setSessionAttentionStandings,
+        'setSessionAttentionStandings',
     );
     const standing = params.actionId === SESSION_BULK_ACTION_IDS.setAttentionStanding;
 
-    return executeNetworkTargets({
+    return executeBatchedNetworkTargets({
         actionId: params.actionId,
         targets: params.targets,
         context: params.context,
-        runTarget: async (target) => {
-            // The selection target leaves `standing` undefined when the action is unreachable for
-            // that session (band off, archived, view-only), so a mixed selection reaches here with
-            // rows the session's own menu refuses to offer. Skip them the way an unavailable read
-            // state is skipped rather than writing a standing the server would reject for an
-            // archived session and silently accept for a view-only one.
-            if (typeof target.standing !== 'boolean') {
-                return createTargetResult(target, 'skipped', {
-                    reasonCode: 'attention_standing_unavailable',
-                    reason: 'Session attention standing is unavailable',
-                });
-            }
-            await setSessionAttentionStanding({ target, standing });
-            return createTargetResult(target, 'succeeded');
+        failureFallback: 'Failed to update session attention standing',
+        // The selection target leaves `standing` undefined when the action is unreachable for
+        // that session (band off, archived, view-only), so a mixed selection reaches here with
+        // rows the session's own menu refuses to offer. Skip them the way an unavailable read
+        // state is skipped rather than writing a standing the server would reject for an
+        // archived session and silently accept for a view-only one.
+        skipReason: (target) => typeof target.standing === 'boolean' ? null : {
+            reasonCode: 'attention_standing_unavailable',
+            reason: 'Session attention standing is unavailable',
         },
+        runGroup: (group) => setSessionAttentionStandings({ ...group, standing }),
     });
 }
 
@@ -279,26 +353,16 @@ async function executeTagAction(params: Readonly<{
         params.context.setSessionTagAssignments,
         'setSessionTagAssignments',
     );
-    const actionTags = normalizeTags(params.action.tags);
+    const tags = normalizeTags(params.action.tags);
+    const mode = params.action.id === SESSION_BULK_ACTION_IDS.tagsAdd ? 'add'
+        : params.action.id === SESSION_BULK_ACTION_IDS.tagsRemove ? 'remove' : 'set';
 
-    return executeNetworkTargets({
+    return executeBatchedNetworkTargets({
         actionId: params.action.id,
         targets: params.targets,
         context: params.context,
-        runTarget: async (target) => {
-            const existing = normalizeTags(target.tags);
-            let tags: string[];
-            if (params.action.id === SESSION_BULK_ACTION_IDS.tagsAdd) {
-                tags = normalizeTags([...existing, ...actionTags]);
-            } else if (params.action.id === SESSION_BULK_ACTION_IDS.tagsRemove) {
-                const toRemove = new Set(actionTags);
-                tags = existing.filter((tag) => !toRemove.has(tag));
-            } else {
-                tags = actionTags;
-            }
-            await setSessionTagAssignments({ target, tags });
-            return createTargetResult(target, 'succeeded');
-        },
+        failureFallback: 'Failed to update session tags',
+        runGroup: (group) => setSessionTagAssignments({ ...group, change: { mode, tags } }),
     });
 }
 
@@ -542,29 +606,25 @@ async function executeMoveToFolderAction(params: Readonly<{
         'setSessionFolderAssignment',
     );
 
-    return executeNetworkTargets({
+    return executeBatchedNetworkTargets({
         actionId: SESSION_BULK_ACTION_IDS.moveToFolder,
         targets,
         context: params.context,
-        runTarget: async (target) => {
+        failureFallback: 'Failed to move session',
+        skipReason: (target) => {
             const eligibility = eligibilityByTarget.get(target);
-            if (target.canMoveToFolder !== true || !eligibility?.canUseSessionFolders) {
-                const destinationScopeMismatch = eligibility?.reason === 'destination-scope-mismatch';
-                return createTargetResult(target, 'skipped', {
-                    reasonCode: destinationScopeMismatch
-                        ? 'folder_destination_scope_mismatch'
-                        : 'folder_move_unavailable',
-                    reason: destinationScopeMismatch
-                        ? 'Session belongs to a different Home'
-                        : 'Session cannot be moved to this folder',
-                });
-            }
-            await setSessionFolderAssignment({
-                target,
-                folderId: params.action.folderId,
-            });
-            return createTargetResult(target, 'succeeded');
+            if (target.canMoveToFolder === true && eligibility?.canUseSessionFolders) return null;
+            const destinationScopeMismatch = eligibility?.reason === 'destination-scope-mismatch';
+            return {
+                reasonCode: destinationScopeMismatch
+                    ? 'folder_destination_scope_mismatch'
+                    : 'folder_move_unavailable',
+                reason: destinationScopeMismatch
+                    ? 'Session belongs to a different Home'
+                    : 'Session cannot be moved to this folder',
+            };
         },
+        runGroup: (group) => setSessionFolderAssignment({ ...group, folderId: params.action.folderId }),
     });
 }
 

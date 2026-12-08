@@ -44,9 +44,10 @@ function target(input: Partial<SessionBulkActionTarget> & Pick<SessionBulkAction
 
 describe('executeSessionBulkAction', () => {
     it('moves unique selected entities across projects in one Home while retaining partial outcomes', async () => {
-        const setSessionFolderAssignment = vi.fn(async ({ target: entry }: { target: SessionBulkActionTarget }) => {
-            if (entry.sessionId === 'failed') throw new Error('permission_denied');
-        });
+        const setSessionFolderAssignment = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => entry.sessionId === 'failed'
+                ? { sessionId: entry.sessionId, ok: false as const, code: 'session-not-found' }
+                : { sessionId: entry.sessionId, ok: true as const }));
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.moveToFolder, folderId: 'launch', destinationServerId: 'server-a' },
             targets: [target({ key: 'base', sessionId: 'same', canMoveToFolder: true, workspace: workspaceA }),
@@ -56,7 +57,8 @@ describe('executeSessionBulkAction', () => {
                 target({ key: 'foreign', serverId: 'server-b', sessionId: 'foreign', canMoveToFolder: true })],
             context: { foldersFeatureDecision: { state: 'enabled' }, setSessionFolderAssignment },
         });
-        expect(setSessionFolderAssignment.mock.calls.map(([entry]) => entry.target.sessionId)).toEqual(['same', 'other', 'failed']);
+        expect(setSessionFolderAssignment).toHaveBeenCalledTimes(1);
+        expect(setSessionFolderAssignment.mock.calls[0]![0].targets.map(entry => entry.sessionId)).toEqual(['same', 'other', 'failed']);
         expect(result.succeeded.map(entry => entry.target.sessionId)).toEqual(['same', 'other']);
         expect(result.failed.map(entry => entry.target.sessionId)).toEqual(['failed']);
         expect(result.skipped.map(entry => entry.target.sessionId)).toEqual(['foreign']);
@@ -77,7 +79,6 @@ describe('executeSessionBulkAction', () => {
             reasonCode: 'session_archive_timeout',
             reason: 'Archivierung fehlgeschlagen',
         }]);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:timeout']);
     });
 
     it('treats empty target selections as a no-op for every bulk action', async () => {
@@ -114,7 +115,6 @@ describe('executeSessionBulkAction', () => {
                 failed: [],
                 skipped: [],
                 cancelled: [],
-                remainingSelectedKeys: [],
             });
             expect(result.progress).toMatchObject({
                 total: 0,
@@ -124,36 +124,64 @@ describe('executeSessionBulkAction', () => {
         }
     });
 
-    it('pins selected sessions through the organization pin operation', async () => {
-        const setSessionPin = vi.fn(async () => undefined);
+    it('pins targets on two Homes with exactly one batch per Home and maps each Session result back', async () => {
+        const setSessionPins = vi.fn(async ({ targets }: { serverId: string | null; targets: readonly SessionBulkActionTarget[]; pinned: boolean }) =>
+            targets.map(entry => entry.sessionId === 's2'
+                ? { sessionId: entry.sessionId, ok: false as const, code: 'session-pin-limit-exceeded', reason: 'Pin limit reached' }
+                : { sessionId: entry.sessionId, ok: true as const }));
+        const snapshots: Array<{ running: number; completed: number }> = [];
 
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.pin },
             targets: [
                 target({ key: 'server-a:s1', sessionId: 's1' }),
+                target({ key: 'server-b:s3', sessionId: 's3', serverId: 'server-b' }),
                 target({ key: 'server-a:s2', sessionId: 's2', pinned: true }),
+                target({ key: 'server-a:s4', sessionId: 's4' }),
             ],
             context: {
-                setSessionPin,
+                setSessionPins,
+                onProgress: (snapshot) => snapshots.push({ running: snapshot.running, completed: snapshot.completed }),
             },
         });
 
-        expect(setSessionPin).toHaveBeenCalledTimes(2);
-        expect(setSessionPin).toHaveBeenNthCalledWith(1, {
-            target: expect.objectContaining({ key: 'server-a:s1', sessionId: 's1' }),
-            pinned: true,
-        });
-        expect(setSessionPin).toHaveBeenNthCalledWith(2, {
-            target: expect.objectContaining({ key: 'server-a:s2', sessionId: 's2' }),
-            pinned: true,
-        });
-        expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
-        expect(result.failed).toEqual([]);
-        expect(result.remainingSelectedKeys).toEqual([]);
+        expect(setSessionPins).toHaveBeenCalledTimes(2);
+        expect(setSessionPins.mock.calls.map(([call]) => [call.serverId, call.targets.map(entry => entry.sessionId), call.pinned]))
+            .toEqual([['server-a', ['s1', 's2', 's4'], true], ['server-b', ['s3'], true]]);
+        expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s4', 'server-b:s3']);
+        expect(result.failed.map((entry) => [entry.target.key, entry.reasonCode, entry.reason]))
+            .toEqual([['server-a:s2', 'session-pin-limit-exceeded', 'Pin limit reached']]);
+        // Progress moves per call: a whole Home's targets run together, then settle together.
+        expect(snapshots.some((snapshot) => snapshot.running === 3)).toBe(true);
+        expect(snapshots.at(-1)).toEqual({ running: 0, completed: 4 });
     });
 
-    it('removes tags from selected sessions through organization tag assignment operations', async () => {
-        const setSessionTagAssignments = vi.fn(async () => undefined);
+    it('fails every target of a Home whose batch call throws, without failing the other Home', async () => {
+        const setSessionAttentionStandings = vi.fn(async ({ serverId, targets }: { serverId: string | null; targets: readonly SessionBulkActionTarget[] }) => {
+            if (serverId === 'server-a') throw new Error('Home unavailable');
+            return targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const }));
+        });
+
+        const result = await executeSessionBulkAction({
+            action: { id: SESSION_BULK_ACTION_IDS.setAttentionStanding },
+            targets: [
+                target({ key: 'server-a:s1', sessionId: 's1', standing: true }),
+                target({ key: 'server-a:s2', sessionId: 's2' }),
+                target({ key: 'server-b:s3', sessionId: 's3', serverId: 'server-b', standing: true }),
+            ],
+            context: { setSessionAttentionStandings },
+        });
+
+        expect(setSessionAttentionStandings.mock.calls.map(([call]) => [call.serverId, call.targets.map(entry => entry.sessionId)]))
+            .toEqual([['server-a', ['s1']], ['server-b', ['s3']]]);
+        expect(result.failed.map((entry) => [entry.target.key, entry.reason])).toEqual([['server-a:s1', 'Home unavailable']]);
+        expect(result.skipped.map((entry) => [entry.target.key, entry.reasonCode])).toEqual([['server-a:s2', 'attention_standing_unavailable']]);
+        expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-b:s3']);
+    });
+
+    it('removes tags from selected sessions with one delta batch for their Home', async () => {
+        const setSessionTagAssignments = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: {
@@ -169,14 +197,12 @@ describe('executeSessionBulkAction', () => {
             },
         });
 
-        expect(setSessionTagAssignments).toHaveBeenCalledTimes(2);
-        expect(setSessionTagAssignments).toHaveBeenNthCalledWith(1, {
-            target: expect.objectContaining({ key: 'server-a:s1', sessionId: 's1' }),
-            tags: ['keep'],
-        });
-        expect(setSessionTagAssignments).toHaveBeenNthCalledWith(2, {
-            target: expect.objectContaining({ key: 'server-a:s2', sessionId: 's2' }),
-            tags: [],
+        // The removal is a delta: tags assigned since these rows were read survive it.
+        expect(setSessionTagAssignments).toHaveBeenCalledTimes(1);
+        expect(setSessionTagAssignments).toHaveBeenCalledWith({
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ key: 'server-a:s1' }), expect.objectContaining({ key: 'server-a:s2' })],
+            change: { mode: 'remove', tags: ['important', 'later'] },
         });
         expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
     });
@@ -214,7 +240,6 @@ describe('executeSessionBulkAction', () => {
         expect(result.failed.map((entry) => [entry.target.sessionId, entry.reason])).toEqual([
             ['s2', 'stop exploded'],
         ]);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s2']);
     });
 
     it('archives active sessions through the stop-and-archive flow and archives inactive sessions directly', async () => {
@@ -293,7 +318,8 @@ describe('executeSessionBulkAction', () => {
     });
 
     it('fails bulk move-to-folder closed when the sessions.folders feature is unavailable', async () => {
-        const setSessionFolderAssignment = vi.fn(async () => undefined);
+        const setSessionFolderAssignment = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: {
@@ -316,11 +342,11 @@ describe('executeSessionBulkAction', () => {
             'feature_disabled',
             'feature_disabled',
         ]);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1', 'server-a:s2']);
     });
 
     it('moves selected sessions to one chosen folder through the headless assignment path', async () => {
-        const setSessionFolderAssignment = vi.fn(async () => undefined);
+        const setSessionFolderAssignment = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: {
@@ -338,20 +364,18 @@ describe('executeSessionBulkAction', () => {
             },
         });
 
-        expect(setSessionFolderAssignment).toHaveBeenCalledTimes(2);
-        expect(setSessionFolderAssignment).toHaveBeenNthCalledWith(1, {
-            target: expect.objectContaining({ sessionId: 's1' }),
-            folderId: 'folder-a',
-        });
-        expect(setSessionFolderAssignment).toHaveBeenNthCalledWith(2, {
-            target: expect.objectContaining({ sessionId: 's2', serverId: 'server-a' }),
+        expect(setSessionFolderAssignment).toHaveBeenCalledTimes(1);
+        expect(setSessionFolderAssignment).toHaveBeenCalledWith({
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ sessionId: 's1' }), expect.objectContaining({ sessionId: 's2', serverId: 'server-a' })],
             folderId: 'folder-a',
         });
         expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
     });
 
     it('moves only targets admitted by the canonical per-item folder eligibility decision', async () => {
-        const setSessionFolderAssignment = vi.fn(async () => undefined);
+        const setSessionFolderAssignment = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: {
@@ -376,7 +400,8 @@ describe('executeSessionBulkAction', () => {
 
         expect(setSessionFolderAssignment).toHaveBeenCalledTimes(1);
         expect(setSessionFolderAssignment).toHaveBeenCalledWith({
-            target: expect.objectContaining({ sessionId: 'external' }),
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ sessionId: 'external' })],
             folderId: 'folder-a',
         });
         expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:external']);
@@ -386,7 +411,8 @@ describe('executeSessionBulkAction', () => {
     });
 
     it('preflights every target against the destination Home before starting bulk section writes', async () => {
-        const setSessionFolderAssignment = vi.fn(async () => undefined);
+        const setSessionFolderAssignment = vi.fn(async ({ targets }: { targets: readonly SessionBulkActionTarget[] }) =>
+            targets.map(entry => ({ sessionId: entry.sessionId, ok: true as const })));
 
         const result = await executeSessionBulkAction({
             action: {
@@ -405,13 +431,10 @@ describe('executeSessionBulkAction', () => {
             },
         });
 
-        expect(setSessionFolderAssignment).toHaveBeenCalledTimes(2);
-        expect(setSessionFolderAssignment).toHaveBeenNthCalledWith(1, {
-            target: expect.objectContaining({ sessionId: 'same-1' }),
-            folderId: 'folder-a',
-        });
-        expect(setSessionFolderAssignment).toHaveBeenNthCalledWith(2, {
-            target: expect.objectContaining({ sessionId: 'same-2' }),
+        expect(setSessionFolderAssignment).toHaveBeenCalledTimes(1);
+        expect(setSessionFolderAssignment).toHaveBeenCalledWith({
+            serverId: 'server-a',
+            targets: [expect.objectContaining({ sessionId: 'same-1' }), expect.objectContaining({ sessionId: 'same-2' })],
             folderId: 'folder-a',
         });
         expect(result.succeeded.map((entry) => entry.target.key)).toEqual([
@@ -440,7 +463,6 @@ describe('executeSessionBulkAction', () => {
 
         expect(stopSession).not.toHaveBeenCalled();
         expect(result.cancelled.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1', 'server-a:s2']);
     });
 
     it('emits progress snapshots for long-running network work', async () => {
@@ -490,7 +512,6 @@ describe('executeSessionBulkAction', () => {
             target: expect.objectContaining({ key: 'server-a:s1' }),
             reasonCode: 'read_state_unavailable',
         });
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1']);
     });
 
     it('counts intentionally skipped network targets as skipped progress, not failures', async () => {

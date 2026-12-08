@@ -67,10 +67,10 @@ describe('Session Action Home identity admission', () => {
       expect(body).toEqual({ managerSessionId: null, expectedManagerSessionId: null });
       return { status: 200, data: { ok: true, sessionId, managerSessionId: null, attachedAt: null } };
     });
-    const put = vi.spyOn(axios, 'put').mockImplementation(async (url, body) => {
-      expect(String(url)).toBe(`${home}/v2/session-organization/attention-standings/${sessionId}`);
-      expect(body).toEqual({ standing: false });
-      return { status: 200, data: { standing: null } };
+    const put = vi.spyOn(axios, 'request').mockImplementation(async ({ url, data }) => {
+      expect(String(url)).toBe(`${home}/v2/session-organization/batch`);
+      expect(data).toEqual({ sessionIds: [sessionId], op: { kind: 'attentionStanding', request: { standing: false } } });
+      return { status: 200, data: { results: [{ sessionId, ok: true, result: { standing: null } }] } };
     });
     const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
       expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}`);
@@ -89,7 +89,7 @@ describe('Session Action Home identity admission', () => {
     } as const;
     const results = [
       await executor.execute('session.manager.set', { sessionId, managerSessionId: null, expectedManagerSessionId: null }, context),
-      await executor.execute('session.attention.set', { sessionId, standing: false }, context),
+      await executor.execute('session.attention.set', { sessionIds: [sessionId], standing: false }, context),
       await executor.execute('session.approval_reviewer.set', { sessionId, enabled: true }, context),
     ];
     if (serverId === 'foreign-home') {
@@ -97,7 +97,7 @@ describe('Session Action Home identity admission', () => {
       for (const boundary of [get, post, put, patch]) expect(boundary).not.toHaveBeenCalled();
     } else {
       expect(results, JSON.stringify(results)).toMatchObject([{ ok: true, result: { ok: true, managerSessionId: null } },
-        { ok: true, result: { standing: null } }, { ok: true, result: { updated: true } }]);
+        { ok: true, result: { results: [{ sessionId, ok: true, result: { standing: null } }] } }, { ok: true, result: { updated: true } }]);
     }
   });
 });

@@ -14,6 +14,9 @@ import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { enableAuthentication } from "./enableAuthentication";
 import type { Fastify as AppFastify } from "../types";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/sessions/organization/batch";
 
 function createApp() {
     const app = Fastify({ logger: false }) as unknown as AppFastify;
@@ -189,6 +192,46 @@ describe("enableAuthentication API-token admission (integration)", () => {
             expect(loweredTerminalResponse.json()).toEqual({ tokenKind: "terminal", authority: "account_automation" });
         } finally {
             await app.close();
+        }
+    });
+    it("admits a batch organization request only when the PAT grants the op's Action on every listed Session", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const [a, b] = await Promise.all([0, 1].map(() => db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}' }, select: { id: true } })));
+        const label = await preparePlainAccountApiTokenLabel(account.id, "PAT batch admission");
+        const mint = (actionIds: string[], sessions: string[]) => auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(), label,
+            grant: { v: 1, actions: { families: [], ids: actionIds as never }, targets: { sessions, machines: [] },
+                approve: false, origins: [], models: null, permissionModes: null, create: null },
+        });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const pin = (token: string, sessionIds: string[]) => app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
+            headers: { authorization: `Bearer ${token}` }, payload: { sessionIds, op: { kind: 'pin', request: { pinned: true } } } });
+        try {
+            const onlyA = await mint(['session.organization.pin.set'], [a!.id]);
+            const partial = await pin(onlyA.token, [a!.id, b!.id]);
+            // All-or-nothing: one ungranted operand refuses the whole request with the existing shape.
+            expect(partial.statusCode).toBe(403);
+            expect(partial.json()).toEqual({ error: 'credential_scope_denied' });
+            expect(await db.sessionPin.count({ where: { accountId: account.id } })).toBe(0);
+
+            const wrongAction = await mint(['session.tags.set'], [a!.id, b!.id]);
+            const mismatched = await pin(wrongAction.token, [a!.id, b!.id]);
+            expect(mismatched.statusCode).toBe(403);
+            expect(await db.sessionPin.count({ where: { accountId: account.id } })).toBe(0);
+
+            const both = await mint(['session.organization.pin.set'], [a!.id, b!.id]);
+            const admitted = await pin(both.token, [a!.id, b!.id]);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json().results.map((result: { sessionId: string; ok: boolean }) => [result.sessionId, result.ok]))
+                .toEqual([[a!.id, true], [b!.id, true]]);
+            expect(await db.sessionPin.count({ where: { accountId: account.id } })).toBe(2);
+        } finally {
+            await app.close();
+            await db.sessionPin.deleteMany({ where: { accountId: account.id } });
+            await db.session.deleteMany({ where: { accountId: account.id } });
         }
     });
 });

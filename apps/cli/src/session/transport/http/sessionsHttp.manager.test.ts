@@ -2,16 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import * as sessionsHttp from './sessionsHttp';
 
-vi.mock('axios', () => ({ default: { post: vi.fn(), put: vi.fn() } }));
+// The credential-scoped client installs a request interceptor and reads instance defaults.
+vi.mock('axios', () => ({ default: { post: vi.fn(), put: vi.fn(), request: vi.fn(), defaults: {},
+  interceptors: { request: { use: vi.fn() } } } }));
 
 describe('manager HTTP mutation', () => {
-  it('preserves scope refusals for the specialized organization writers', async () => {
-    vi.mocked(axios.put).mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+  it('preserves scope refusals for the organization batch writer', async () => {
+    vi.mocked(axios.request).mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
     const denial = { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-    await expect(sessionsHttp.setSessionOrganizationPin({ token: 'token', sessionId: 'same', request: { pinned: false } }))
-      .resolves.toEqual(denial);
-    await expect(sessionsHttp.setSessionAttentionStanding({ token: 'token', sessionId: 'same', request: { standing: null } }))
-      .resolves.toEqual(denial);
+    await expect(sessionsHttp.applySessionOrganizationBatch({ token: 'token', actionId: 'session.organization.pin.set',
+      input: { sessionIds: ['same'], pinned: false } })).resolves.toEqual(denial);
+    await expect(sessionsHttp.applySessionOrganizationBatch({ token: 'token', actionId: 'session.attention.set',
+      input: { sessionIds: ['same'], standing: null } })).resolves.toEqual(denial);
   });
   it('preserves the strict credential scope refusal before domain decoding', async () => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 403, data: { error: 'credential_scope_denied' } });
