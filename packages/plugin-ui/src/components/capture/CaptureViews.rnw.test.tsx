@@ -8,6 +8,26 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 describe('the public capture renderers', () => {
+  it.each([
+    ['commit', 'Transaction · committed'],
+    ['rollback', 'Transaction · rolled back'],
+    ['incomplete', 'Transaction · incomplete'],
+    [null, 'Transaction'],
+  ])('names a captured transaction by its projected outcome %s', (outcome, label) => {
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureQueries items={[{ id: 'transaction', worktree: 'worktree', kind: 'transaction',
+          source: 'wire', at: 0, outcome }]} loading={false} locale="en-GB" />
+      </PluginUiProvider>,
+    );
+    try {
+      const row = view.container.querySelector('[data-testid="telemetry.capture.query.transaction"]');
+      expect(row?.textContent).toContain(label);
+      expect(row?.textContent).not.toContain('Statement');
+    } finally { view.unmount(); }
+  });
+
   it('shows the captured masked parameters, error and transaction outcome without a read', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(

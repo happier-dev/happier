@@ -205,10 +205,19 @@ export function CaptureQueries(
         [item.serviceName || null, time.format(item.at)]
           .filter((part): part is string => part !== null)
           .join(' · '),
-      shape: (item: DatabaseCaptureSummaryV1) =>
-        item.shape == null
+      shape: (item: DatabaseCaptureSummaryV1) => {
+        if (item.kind === 'transaction') {
+          switch (item.outcome) {
+            case 'commit': return text('happier.plugin-ui.capture.transactionCommitted', 'Transaction · committed');
+            case 'rollback': return text('happier.plugin-ui.capture.transactionRolledBack', 'Transaction · rolled back');
+            case 'incomplete': return text('happier.plugin-ui.capture.transactionIncomplete', 'Transaction · incomplete');
+            default: return text('happier.plugin-ui.capture.transaction', 'Transaction');
+          }
+        }
+        return item.shape == null
           ? text('plugins.telemetry.capture.unnamedQuery', 'Statement')
-          : displayDatabaseStatementShape(item.shape),
+          : displayDatabaseStatementShape(item.shape);
+      },
     };
   }, [locale, text]);
   const anatomy = React.useMemo<

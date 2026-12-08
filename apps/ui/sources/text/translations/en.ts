@@ -3354,6 +3354,10 @@ const enUi = {
     captureMaskedParameters: "Masked parameters",
     captureQueryError: "Error",
     captureTransactionOutcome: "Transaction outcome",
+    captureTransaction: "Transaction",
+    captureTransactionCommitted: "Transaction · committed",
+    captureTransactionRolledBack: "Transaction · rolled back",
+    captureTransactionIncomplete: "Transaction · incomplete",
     agentActionStartNeedsTask: "This action names no task, so it opens the composer.",
   },
 };
