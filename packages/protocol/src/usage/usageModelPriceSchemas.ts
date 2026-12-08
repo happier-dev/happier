@@ -8,13 +8,20 @@ export const LITELLM_MODEL_PRICE_URL = 'https://raw.githubusercontent.com/BerriA
 /** Exact price identities only; vendor/platform-specific tariffs remain distinct.
  * Haiku's API alias and snapshot name the same model:
  * https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide
+ * Meta's Contributor API identifiers omit the snapshot's `meta/` namespace:
+ * https://dev.meta.ai/docs/pricing-rate-limits#muse-spark
  */
 export function canonicalUsageModelPriceId(modelId: string | null | undefined): string | null {
   if (!modelId?.trim()) return null;
   const current = modelId.trim();
   // Claude emits transcript bookkeeping under this sentinel, never a priced model.
   if (current === '<synthetic>') return null;
-  return current === 'claude-haiku-4-5-20251001' ? 'claude-haiku-4-5' : current;
+  switch (current) {
+    case 'claude-haiku-4-5-20251001': return 'claude-haiku-4-5';
+    case 'muse-spark-1.2-contributor':
+    case 'muse-spark-1.3-contributor': return `meta/${current}`;
+    default: return current;
+  }
 }
 
 const rate = lazyZodSchema(() => z.number().check(z.nonnegative()));

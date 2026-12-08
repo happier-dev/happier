@@ -13,6 +13,14 @@ describe('canonical model price catalog', () => {
     expect(UsageModelPriceCatalogSchema.parse(LITELLM_BUNDLED_SNAPSHOT)).toEqual(LITELLM_BUNDLED_SNAPSHOT);
     expect(bundledUsageModelPriceCatalog.models).toBe(LITELLM_BUNDLED_SNAPSHOT.models);
   });
+  it.each(['muse-spark-1.2-contributor', 'muse-spark-1.3-contributor'])(
+    'prices the exact Meta API wire identifier %s from the vendor tariff', modelId => {
+      const tokens = { total: 15_769, input: 15_754, output: 10, reasoning: 5, cacheRead: 0, cacheWrite: 0 };
+      const estimate = estimateUsageModelCost(modelId, tokens, bundledUsageModelPriceCatalog);
+      expect(estimate?.price).toMatchObject({ modelId: `meta/${modelId}`, source: 'catalog' });
+      expect(estimate?.estimatedUsd).toBeCloseTo(0.0015784, 10);
+    },
+  );
   it('treats synthetic transcript sentinels as no model while preserving exact real model ids', () => {
     expect(canonicalUsageModelPriceId(' <synthetic> ')).toBeNull();
     expect(canonicalUsageModelPriceId('third-party/MODEL-snapshot')).toBe('third-party/MODEL-snapshot');
