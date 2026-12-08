@@ -1,13 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginPermissionGrant, PluginPermissionPendingGrantRequest } from './types';
 
 installSessionFilesViewBoundaries();
-beforeAll(prepareSessionFilesViewTestkit);
+await prepareSessionFilesViewTestkit();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 const targetScope = { kind: 'project', projectId: 'exact-checkout' } as const;
