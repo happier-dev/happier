@@ -824,6 +824,7 @@
 | `./actions` | `SAVED_HEALTH_ALERT_TEST_ACTION_ID` | value | any |
 | `./actions` | `SESSION_BOARD_ACTION_IDS_V1` | value | any |
 | `./actions` | `SESSION_INPUT_HANDOFF_ACTION_ID_V1` | value | any |
+| `./actions` | `SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1` | value | any |
 | `./actions` | `SOCIAL_SCHEDULED_POST_ACTION_V1` | value | any |
 | `./actions` | `SavedHealthAlertTestResultSchema` | value | any |
 | `./actions` | `SavedSecretSharingActionInputById` | type | any |

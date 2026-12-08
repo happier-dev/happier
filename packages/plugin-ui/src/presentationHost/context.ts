@@ -253,6 +253,11 @@ export type PluginUiPaneHeaderHost = Readonly<{
  * navigation roots, or modal/portal infrastructure.
  */
 export type PluginUiPresentationHost = Readonly<{
+  /** Same-realm checkout events for the mounted Project's repository catalog. */
+  subscribeProjectRepositoryCatalog?(
+    catalog: Readonly<{ directory: string; manifest: string }>,
+    onChange: () => void,
+  ): () => void;
   /** Presentation and recovery of a Machine prerequisite already classified by the Resource owner. */
   readMachineResourceRecovery?(): Readonly<{
     description: string;

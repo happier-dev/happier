@@ -14,3 +14,4 @@ export {
 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 export { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
 export { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+export { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';

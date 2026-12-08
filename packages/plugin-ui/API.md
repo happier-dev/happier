@@ -2042,6 +2042,7 @@ Declaration: `dist/index.d.ts`
 - value `usePluginUiDataClientOrNull` from `dist/index.d.ts`
 - value `usePluginUiEphemeralSharedScope` from `dist/index.d.ts`
 - value `usePluginUiFocusTarget` from `dist/index.d.ts`
+- value `useProjectRepositoryCatalogChanges` from `dist/index.d.ts`
 - value `usePublishCurrentUiContext` from `dist/index.d.ts`
 - value `useRemoteViewerActions` from `dist/index.d.ts`
 - value `useResizableSize` from `dist/index.d.ts`
@@ -4278,6 +4279,7 @@ Declaration: `dist/hostApi/index.d.ts`
 - value `usePluginResource` from `dist/hostApi/index.d.ts`
 - value `usePluginSurfaceActivity` from `dist/hostApi/index.d.ts`
 - value `usePluginUiEphemeralSharedScope` from `dist/hostApi/index.d.ts`
+- value `useProjectRepositoryCatalogChanges` from `dist/hostApi/index.d.ts`
 - value `usePublishCurrentUiContext` from `dist/hostApi/index.d.ts`
 - value `useReviewCommentProposalsForEntry` from `dist/hostApi/index.d.ts`
 - value `useScmFileViewed` from `dist/hostApi/index.d.ts`

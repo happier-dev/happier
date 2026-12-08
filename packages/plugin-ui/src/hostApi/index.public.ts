@@ -38,6 +38,7 @@ export { useFindSurfaceRegistration, type FindSurfaceRegistration } from './find
 export { useWidgetAreaPort, type PluginUiWidgetAreaPortV1 } from './widgetArea.public.js';
 export { useHostDatabaseWorkbench, type HostDatabaseWorkbench, type HostDatabaseActivityResource, type HostDatabaseLastLook, type WorktreeServiceDatabaseTarget } from './databaseWorkbench.public.js';
 export { useHostDeploymentInsights, type DeploymentInsightsPresentation } from './deploymentInsights.public.js';
+export { useProjectRepositoryCatalogChanges } from './projectRepositoryCatalog.public.js';
 
 export {
   usePluginHostApi,
