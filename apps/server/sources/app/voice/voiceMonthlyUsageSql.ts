@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -13,9 +14,10 @@ function storedNow(now: Date): Date | number {
 
 function billedSecondsSql(seconds: Prisma.Sql, purpose: Prisma.Sql): Prisma.Sql {
     const { sql } = storageSql();
-    // All supported engines implement integer remainder; the even quotient is integral on each engine.
+    const rate = HAPPIER_CLOUD_PLANS_CATALOG_V1.voice.dictationRateMultiplier;
+    // Infer a numeric parameter in PostgreSQL before multiplying by integer seconds.
     return sql.sql`(CASE WHEN ${purpose} = 'dictation'
-        THEN (${seconds} - (${seconds} % 2)) / 2 + (${seconds} % 2)
+        THEN CEIL(${seconds} * (${rate} * 1.0))
         ELSE ${seconds} END)`;
 }
 
@@ -40,28 +42,35 @@ function conversationChargeSql(): Prisma.Sql {
         THEN conversation.${id('billedUnits')} ELSE conversation.${id('durationSeconds')} END)`;
 }
 
-function conversationScopeSql(accountId: Prisma.Sql, period: string): Prisma.Sql {
+function conversationScopeSql(accountId: Prisma.Sql | undefined, period: string): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     return sql.sql`
         FROM ${id('VoiceConversation')} conversation
         LEFT JOIN ${id('VoiceSessionLease')} linkedLease ON linkedLease.${id('id')} = conversation.${id('leaseId')}
-        WHERE conversation.${id('accountId')} = ${accountId}
-          AND (conversation.${id('grantPeriodKey')} = ${period}
-            OR (conversation.${id('grantPeriodKey')} IS NULL AND linkedLease.${id('periodKey')} = ${period}))`;
+        WHERE (conversation.${id('grantPeriodKey')} = ${period}
+            OR (conversation.${id('grantPeriodKey')} IS NULL AND linkedLease.${id('periodKey')} = ${period}))
+          ${accountId === undefined ? sql.sql`` : sql.sql`AND conversation.${id('accountId')} = ${accountId}`}`;
 }
 
-function unsettledScopeSql(accountId: Prisma.Sql, period: string, now: Date, currentPeriodOnly: boolean): Prisma.Sql {
+function unsettledScopeSql(accountId: Prisma.Sql | undefined, period: string, now: Date, currentPeriodOnly: boolean): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     const instant = storedNow(now);
     return sql.sql`
         FROM ${id('VoiceSessionLease')} lease
-        WHERE lease.${id('accountId')} = ${accountId}
-          AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+        WHERE NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
             WHERE completed.${id('leaseId')} = lease.${id('id')})
+          ${accountId === undefined ? sql.sql`` : sql.sql`AND lease.${id('accountId')} = ${accountId}`}
           ${currentPeriodOnly ? sql.sql`AND lease.${id('periodKey')} = ${period}` : sql.sql``}
           AND (lease.${id('expiresAt')} > ${instant}
             OR (lease.${id('periodKey')} = ${period} AND lease.${id('attestedDurationSeconds')} > 0)
             OR (lease.${id('packReservedSeconds')} > 0 AND lease.${id('attestedDurationSeconds')} > 0))`;
+}
+
+/** Drive quota discovery from the same current-month charge sources as the quota read. */
+export function voiceMonthlyUsageAccountIdsSql(period: string, now: Date): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`SELECT conversation.${id('accountId')} ${conversationScopeSql(undefined, period)}
+        UNION ALL SELECT lease.${id('accountId')} ${unsettledScopeSql(undefined, period, now, true)}`;
 }
 
 /** Correlated expression for the same current-month charge used by the live Voice quota read. */

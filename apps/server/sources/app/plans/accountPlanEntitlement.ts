@@ -160,6 +160,7 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
     planId?: string;
     source?: string;
     nearLimit?: boolean;
+    billingQueueIssueAccountIds?: readonly string[];
 }>): Promise<Array<{ accountId: string; ownerKind: 'account' | 'team'; ownerId: string;
     inGrace: boolean; graceEndsAt: Date | null; planConfigAvailable: boolean;
     effectivePlanId: string | null; effectivePlanSource: string | null; effectivePlanEndsAt: Date | null }>> {

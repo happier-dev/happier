@@ -1,40 +1,101 @@
-import { readBackupVaultLapsesInTx } from "@/app/backupVault/lifecycle";
+import { projectBackupVaultLapse } from "@/app/backupVault/lifecycle";
+import { backupVaultLapseKeyPrefix } from "@/app/backupVault/lapseWindow";
 import type { Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
 
-import { readProviderQueueFactsBatchInTx, type QueueProviderHealth } from "./providerPlanCandidates";
+import { projectProviderQueueFacts, providerPlanCandidatesKeyPrefix, type QueueProviderHealth } from "./providerPlanCandidates";
 
-export type BillingQueueFacts = Readonly<{
+type BillingIssue = "provider_recovery" | "duplicate_subscriptions" | "past_due" | "cancelling" | "vault_lapsed";
+
+type BillingQueueFacts = Readonly<{
     accountId: string;
     provider: Readonly<{
         state: "verified" | "recovery_needed" | "unobserved";
         polar: QueueProviderHealth | null;
         revenueCat: QueueProviderHealth | null;
     }>;
-    vault: Readonly<{ state: "none" | "lapsed" | "unknown"; lapsedAt: string | null }>;
+    vault: ReturnType<typeof projectBackupVaultLapse>;
+    issueReasons: BillingIssue[];
 }>;
 
-/** Projects one bounded Account page; Home owns authorization, selection and pagination. */
+type BillingEvidence = Readonly<{
+    accountId: string;
+    knownPayer: boolean | number | bigint;
+    providerValue: string | null;
+    vaultValue: string | null;
+}>;
+
+function projectBillingEvidence(row: BillingEvidence): BillingQueueFacts {
+    const facts = projectProviderQueueFacts(row.providerValue ?? undefined);
+    const provider = {
+        state: facts.state === "verified" ? "verified" as const
+            : row.knownPayer || facts.hasCandidate ? "recovery_needed" as const : "unobserved" as const,
+        polar: facts.polar,
+        revenueCat: facts.revenueCat,
+    };
+    const vault = projectBackupVaultLapse(row.vaultValue);
+    const issues = new Set<BillingIssue>();
+    if (provider.state === "recovery_needed") issues.add("provider_recovery");
+    for (const health of [provider.polar, provider.revenueCat]) {
+        if (!health) continue;
+        if (health.livePlanSubscriptionCount !== null && health.livePlanSubscriptionCount > 1) issues.add("duplicate_subscriptions");
+        if (health.pastDue) issues.add("past_due");
+        if (health.cancelling) issues.add("cancelling");
+    }
+    if (vault.state === "lapsed") issues.add("vault_lapsed");
+    return { accountId: row.accountId, provider, vault, issueReasons: [...issues] };
+}
+
+async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
+    accountIds?: readonly string[];
+    afterAccountId?: string;
+}>): Promise<BillingEvidence[]> {
+    const { sql, identifier: id, mysql } = storageSql();
+    const accountId = sql.sql`account.${id("id")}`;
+    const cacheKey = (prefix: string) => mysql ? sql.sql`CONCAT(${prefix}, ${accountId})` : sql.sql`${prefix} || ${accountId}`;
+    const knownPayer = sql.sql`(COALESCE(account.${id("plan")}, '') <> ''
+        AND COALESCE(account.${id("planSource")}, '') NOT IN ('', 'manual', 'team'))`;
+    const markerIds = (prefix: string) => sql.sql`SELECT SUBSTRING(${id("key")}, LENGTH(${prefix}) + 1)
+        FROM ${id("SimpleCache")} WHERE ${id("key")} LIKE ${prefix + "%"}`;
+    const source = input.accountIds
+        ? sql.sql`${accountId} IN (${sql.join(input.accountIds)})`
+        : sql.sql`${accountId} IN (
+            SELECT account.${id("id")} FROM ${id("Account")} account
+            WHERE account.${id("plan")} IS NOT NULL AND ${knownPayer}
+            UNION ALL ${markerIds(providerPlanCandidatesKeyPrefix)}
+            UNION ALL ${markerIds(backupVaultLapseKeyPrefix)}
+        )`;
+    return await tx.$queryRaw<BillingEvidence[]>(sql.sql`
+        SELECT ${accountId} AS ${id("accountId")}, ${knownPayer} AS ${id("knownPayer")},
+            provider.${id("value")} AS ${id("providerValue")}, vault.${id("value")} AS ${id("vaultValue")}
+        FROM ${id("Account")} account
+        LEFT JOIN ${id("SimpleCache")} provider ON provider.${id("key")} = ${cacheKey(providerPlanCandidatesKeyPrefix)}
+        LEFT JOIN ${id("SimpleCache")} vault ON vault.${id("key")} = ${cacheKey(backupVaultLapseKeyPrefix)}
+        WHERE ${source}
+            ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${input.afterAccountId}`}
+        ORDER BY ${accountId} ASC
+    `);
+}
+
+/** Read the persisted billing facts for the Accounts on a selected Home Queue page. */
 export async function readBillingQueueFactsInTx(tx: Tx, input: Readonly<{
     accountIds: readonly string[];
 }>): Promise<BillingQueueFacts[]> {
-    const ids = [...new Set(input.accountIds)];
-    if (ids.length === 0) return [];
-    const [providers, vaults, accounts] = await Promise.all([
-        readProviderQueueFactsBatchInTx(tx, ids),
-        readBackupVaultLapsesInTx(tx, ids),
-        tx.account.findMany({ where: { id: { in: ids } }, select: { id: true, plan: true, planSource: true } }),
-    ]);
-    const byAccount = new Map(accounts.map(account => [account.id, account]));
-    return ids.map(accountId => ({
-        accountId,
-        provider: (() => {
-            const facts = providers.get(accountId);
-            if (facts?.state === "verified") return { state: "verified" as const, polar: facts.polar, revenueCat: facts.revenueCat };
-            const account = byAccount.get(accountId);
-            const knownPayer = !!account?.plan && !!account.planSource && account.planSource !== "manual" && account.planSource !== "team";
-            return { state: knownPayer || facts?.hasCandidate ? "recovery_needed" as const : "unobserved" as const,
-                polar: null, revenueCat: null };
-        })(),
-        vault: vaults.get(accountId) ?? { state: "unknown", lapsedAt: null },
-    }));
+    if (input.accountIds.length === 0) return [];
+    return (await readBillingEvidenceInTx(tx, input)).map(projectBillingEvidence);
+}
+
+/** Identify the first billing issues from payer and lifecycle evidence, in Queue cursor order. */
+export async function readBillingQueueIssueAccountIdsInTx(tx: Tx, input: Readonly<{
+    afterAccountId?: string;
+    take: number;
+}>): Promise<string[]> {
+    const rows = await readBillingEvidenceInTx(tx, input);
+    const ids: string[] = [];
+    for (const row of rows) {
+        if (projectBillingEvidence(row).issueReasons.length === 0) continue;
+        ids.push(row.accountId);
+        if (ids.length === input.take) break;
+    }
+    return ids;
 }

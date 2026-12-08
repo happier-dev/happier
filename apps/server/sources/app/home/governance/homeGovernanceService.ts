@@ -40,7 +40,7 @@ import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/pl
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
-import { readBillingQueueFactsInTx, type BillingQueueFacts } from "@/app/billing/billingQueueFacts";
+import { readBillingQueueFactsInTx, readBillingQueueIssueAccountIdsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 
@@ -177,23 +177,7 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     } };
 }
 
-type BillingQueueIssue = "provider_recovery" | "duplicate_subscriptions" | "past_due" | "cancelling" | "vault_lapsed" | "grace" | "near_limit" | "quota_unavailable";
-
-function billingQueueIssues(facts: BillingQueueFacts, inGrace: boolean): BillingQueueIssue[] {
-    const issues: BillingQueueIssue[] = [];
-    if (facts.provider.state === "recovery_needed") issues.push("provider_recovery");
-    for (const health of [facts.provider.polar, facts.provider.revenueCat]) {
-        if (!health) continue;
-        if (health.livePlanSubscriptionCount !== null && health.livePlanSubscriptionCount > 1) issues.push("duplicate_subscriptions");
-        if (health.pastDue) issues.push("past_due");
-        if (health.cancelling) issues.push("cancelling");
-    }
-    if (facts.vault.state === "lapsed") issues.push("vault_lapsed");
-    if (inGrace) issues.push("grace");
-    return [...new Set(issues)];
-}
-
-/** Scans bounded Account pages until the requested issue page is full or exhausted. */
+/** Selects the Queue in Account cursor order, then hydrates only the returned page. */
 export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     env: NodeJS.ProcessEnv;
@@ -215,52 +199,47 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
     const afterId = cursor?.status === "ok" && cursor.parts.length === 1
         ? readKeysetCursorIdV1(cursor.parts[0]) : null;
     if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
-    const matched: Array<{ accountId: string; provider: BillingQueueFacts["provider"];
-        vault: BillingQueueFacts["vault"]; graceEndsAt: number | null; issueReasons: BillingQueueIssue[];
-        planId: string | null; source: string | null }> = [];
-    let scanAfterId = afterId ?? undefined;
-    let exhausted = false;
-    while (matched.length <= limit) {
-        const page = await readAccountEntitlementPageInTx(tx, {
-            env: input.env, now: input.now, take: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1,
-            ...(scanAfterId ? { afterAccountId: scanAfterId } : {}),
-        });
-        if (page.length === 0) { exhausted = true; break; }
-        const facts = await readBillingQueueFactsInTx(tx, { accountIds: page.map(row => row.accountId) });
-        const factsById = new Map(facts.map(row => [row.accountId, row]));
-        const nearLimit = await readEffectiveAccountPlanPageInTx(tx, {
-            env: input.env, now: input.now, nearLimit: true, take: page.length, accountIds: page.map(row => row.accountId),
-        });
-        if (!nearLimit.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
-        const nearLimitIds = new Set(nearLimit.rows.map(row => row.accountId));
-        for (const row of page) {
-            const fact = factsById.get(row.accountId);
-            if (!fact) continue;
-            const issueReasons = billingQueueIssues(fact, row.inGrace);
-            if (nearLimitIds.has(row.accountId)) issueReasons.push("near_limit");
-            if (!row.planConfigAvailable) issueReasons.push("quota_unavailable");
-            if (input.issuesOnly && issueReasons.length === 0) continue;
-            matched.push({ accountId: row.accountId, provider: fact.provider, vault: fact.vault,
-                graceEndsAt: row.graceEndsAt?.getTime() ?? null, issueReasons,
-                planId: row.effectivePlanId, source: row.effectivePlanSource });
-            if (matched.length > limit) break;
-        }
-        scanAfterId = page.at(-1)!.accountId;
-        if (page.length < HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) { exhausted = true; break; }
-    }
-    const items = matched.slice(0, limit);
-    const accounts = await tx.account.findMany({ where: { id: { in: items.map(item => item.accountId) } },
+    const pageInput = { env: input.env, now: input.now, take: limit + 1,
+        ...(afterId ? { afterAccountId: afterId } : {}) };
+    const billingQueueIssueAccountIds = input.issuesOnly
+        ? await readBillingQueueIssueAccountIdsInTx(tx, pageInput) : undefined;
+    const page = await readAccountEntitlementPageInTx(tx, { ...pageInput, billingQueueIssueAccountIds });
+    const items = page.slice(0, limit);
+    const accountIds = items.map(item => item.accountId);
+    if (accountIds.length === 0) return { status: "ok" as const, result: { items: [], nextCursor: null } };
+
+    const nearLimit = await readEffectiveAccountPlanPageInTx(tx, {
+        env: input.env, now: input.now, nearLimit: true, take: items.length, accountIds,
+    });
+    if (!nearLimit.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+    const nearLimitIds = new Set(nearLimit.rows.map(row => row.accountId));
+    const facts = await readBillingQueueFactsInTx(tx, { accountIds });
+    const factsById = new Map(facts.map(row => [row.accountId, row]));
+    const accounts = await tx.account.findMany({ where: { id: { in: accountIds } },
         select: HOME_BILLING_PERSON_ROW_SELECT });
     const byId = new Map(accounts.map(row => [row.id, row]));
     const last = items.at(-1);
     return { status: "ok", result: {
-        // The queue scans entitlement rows inside this snapshot, so every matched Account has its row here.
         items: items.flatMap((item) => {
             const account = byId.get(item.accountId);
-            return account ? [{ ...item, ...projectHomeBillingPersonV1(account) }] : [];
+            const fact = factsById.get(item.accountId);
+            if (!account || !fact) return [];
+            return [{
+                ...projectHomeBillingPersonV1(account),
+                provider: fact.provider,
+                vault: fact.vault,
+                graceEndsAt: item.graceEndsAt?.getTime() ?? null,
+                issueReasons: [
+                    ...fact.issueReasons,
+                    ...(item.inGrace ? ["grace" as const] : []),
+                    ...(nearLimitIds.has(item.accountId) ? ["near_limit" as const] : []),
+                    ...(!item.planConfigAvailable ? ["quota_unavailable" as const] : []),
+                ],
+                planId: item.effectivePlanId,
+                source: item.effectivePlanSource,
+            }];
         }),
-        nextCursor: last && (!exhausted || matched.length > limit)
-            ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
+        nextCursor: last && page.length > limit ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
     } } as const;
 }
 

@@ -17,19 +17,20 @@ type BackupVaultLapse = Readonly<{
     lapsedAt: string | null;
 }>;
 
+export function projectBackupVaultLapse(raw: string | null | undefined): BackupVaultLapse {
+    if (raw == null) return { state: 'none', lapsedAt: null };
+    const parsed = new Date(raw);
+    return Number.isFinite(parsed.getTime())
+        ? { state: 'lapsed', lapsedAt: parsed.toISOString() }
+        : { state: 'unknown', lapsedAt: null };
+}
+
 /** Batch projection of the existing Vault lapse marker for owner Billing views. */
 export async function readBackupVaultLapsesInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, BackupVaultLapse>> {
     const ids = [...new Set(accountIds)];
     const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(lapseKey) } }, select: { key: true, value: true } });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    return new Map<string, BackupVaultLapse>(ids.map(accountId => {
-        const raw = byKey.get(lapseKey(accountId));
-        if (raw === undefined) return [accountId, { state: 'none', lapsedAt: null }] as const;
-        const parsed = new Date(raw);
-        return [accountId, Number.isFinite(parsed.getTime())
-            ? { state: 'lapsed', lapsedAt: parsed.toISOString() }
-            : { state: 'unknown', lapsedAt: null }] as const;
-    }));
+    return new Map(ids.map(accountId => [accountId, projectBackupVaultLapse(byKey.get(lapseKey(accountId)))]));
 }
 
 export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date,

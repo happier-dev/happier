@@ -6,7 +6,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { resolveLimitTable, type LimitTable } from './accountLimits';
 import { SANDBOX_PLAN_SOURCES } from './accountPlanState';
-import { nearLimitPredicateSql } from './nearLimitAccounts';
+import { nearLimitAccountCandidatesSql, nearLimitPredicateSql } from './nearLimitAccounts';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 const DAY_MS = 86_400_000;
@@ -113,7 +113,41 @@ export type AccountEntitlementSqlRow = Readonly<{
 type AccountEntitlementSelection = Readonly<{
     now: Date; accountId?: string; afterAccountId?: string;
     planId?: string; source?: string; accountIds?: readonly string[]; nearLimit?: boolean;
+    billingQueueIssueAccountIds?: readonly string[];
 }>;
+
+function billingQueueSelectionSql(
+    table: ResolvedLimitTable, now: Date, effective: ReturnType<typeof effectivePlanColumnsSql>, billingIds: readonly string[],
+    hasTeam: boolean,
+) {
+    const { sql, identifier: id } = storageSql();
+    const accountId = sql.sql`account.${id('id')}`;
+    const ordinaryBillingIssue = billingIds.length
+        ? sql.sql`${accountId} IN (${sql.join(billingIds)})` : sql.sql`FALSE`;
+    if (table.plans.size === 0) return ordinaryBillingIssue;
+
+    const current = storedInstant(now);
+    const planUnavailable = sql.sql`(account.${id('plan')} NOT IN (${sql.join([...table.plans.keys()])}))`;
+    const paidPeriodEnded = sql.sql`account.${id('planEndsAt')} <= ${current}`;
+    const candidates = sql.sql`
+        SELECT account.${id('id')} FROM ${id('Account')} account
+        WHERE account.${id('plan')} IS NOT NULL AND (${planUnavailable} OR ${paidPeriodEnded})
+        ${hasTeam ? sql.sql`
+            UNION ALL SELECT member.${id('accountId')} FROM ${id('Team')} team
+            JOIN ${id('TeamMembership')} member ON member.${id('teamId')} = team.${id('id')}
+            WHERE team.${id('planEndsAt')} <= ${current} AND team.${id('planEndsAt')} > ${storedInstant(paidTeamGraceCutoff(table, now))}
+        ` : sql.sql``}
+        UNION ALL ${nearLimitAccountCandidatesSql(now, hasTeam)}
+        ${billingIds.length ? sql.sql`
+            UNION ALL SELECT account.${id('id')} FROM ${id('Account')} account WHERE ${ordinaryBillingIssue}
+        ` : sql.sql``}
+    `;
+    // An effective plan with a past deadline is still inside the owner's grace window.
+    return sql.sql`${accountId} IN (${candidates}) AND (
+        ${ordinaryBillingIssue} OR ${planUnavailable} OR ${effective.endsAt} <= ${current}
+        OR ${nearLimitPredicateSql(table, now, hasTeam)}
+    )`;
+}
 
 function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitlementSelection) {
     const { sql, identifier: id } = storageSql();
@@ -128,6 +162,8 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
           ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective?.planId ?? sql.sql`NULL`} = ${input.planId}`}
           ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
           ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
+          ${table.ok && effective && input.billingQueueIssueAccountIds !== undefined
+                ? sql.sql`AND ${billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam)}` : sql.sql``}
     ` };
 }
 

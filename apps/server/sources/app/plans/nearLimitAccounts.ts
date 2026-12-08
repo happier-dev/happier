@@ -3,7 +3,7 @@ import type { AccountLimitsV1 } from '@happier-dev/protocol';
 
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
-import { voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
+import { voiceMonthlyUsageAccountIdsSql, voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
 import { withTeamAnalyticsPoolLimit, type LimitTable } from './accountLimits';
@@ -39,6 +39,22 @@ function grantAmountSql(ownerKind: Prisma.Sql, ownerId: Prisma.Sql,
           AND usageGrant.${id('meter')} = ${meter} AND usageGrant.${id('period')} = ${period}
           AND usageGrant.${id('status')} IN ('applied', 'redeemed')
           AND usageGrant.${id('expiresAt')} > ${storedInstant(now)})`;
+}
+
+/** Accounts that can cross a usage threshold this period, including Team pools. */
+export function nearLimitAccountCandidatesSql(now: Date, hasTeam: boolean): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    const period = formatUtcUsagePeriod(now);
+    const buckets = sql.sql`FROM ${id('HostedUsageBucket')} bucket
+        WHERE bucket.${id('period')} = ${period}
+          AND bucket.${id('metric')} IN (${sql.join(RESETTABLE_HOSTED_USAGE_BUCKET_METRICS)})`;
+    return sql.sql`
+        SELECT bucket.${id('ownerId')} ${buckets} AND bucket.${id('ownerKind')} = 'account'
+        ${hasTeam ? sql.sql`UNION ALL SELECT member.${id('accountId')} FROM ${id('TeamMembership')} member
+            JOIN (SELECT bucket.${id('ownerId')} ${buckets} AND bucket.${id('ownerKind')} = 'team') teamUsage
+                ON teamUsage.${id('ownerId')} = member.${id('teamId')}` : sql.sql``}
+        UNION ALL ${voiceMonthlyUsageAccountIdsSql(period, now)}
+    `;
 }
 
 export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasTeam: boolean): Prisma.Sql {

@@ -6,7 +6,8 @@ import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import type { DerivedPlanFacts } from "./reconcileBilling";
 
-const keyFor = (accountId: string) => `billing.provider-plan-candidates.v1:${accountId}`;
+export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
+const keyFor = (accountId: string) => `${providerPlanCandidatesKeyPrefix}${accountId}`;
 const teamGraceKeyFor = (accountId: string) => `billing.team-plan-grace.v1:${accountId}`;
 
 const CandidateSchema = z.object({
@@ -91,23 +92,17 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 
-export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, Readonly<{
+type ProviderQueueFactsProjection = Readonly<{
     state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean;
-}>>> {
-    const ids = [...new Set(accountIds)];
-    const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(keyFor) } }, select: { key: true, value: true } });
-    const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const result = new Map<string, Readonly<{ state: "verified" | "recovery_needed";
-        polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean }>>();
-    for (const accountId of ids) {
-        const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(accountId)));
-        const queue = snapshot?.verified && snapshot.queue
-            && (snapshot.queue.polar || snapshot.queue.revenueCat) ? snapshot.queue : null;
-        const hasCandidate = !!snapshot?.candidates.length;
-        result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
-            : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate });
-    }
-    return result;
+}>;
+
+export function projectProviderQueueFacts(value: string | undefined): ProviderQueueFactsProjection {
+    const snapshot = parseProviderPlanSnapshot(value);
+    const queue = snapshot?.verified && snapshot.queue
+        && (snapshot.queue.polar || snapshot.queue.revenueCat) ? snapshot.queue : null;
+    const hasCandidate = !!snapshot?.candidates.length;
+    return queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
+        : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate };
 }
 
 export const providerPlanProjectionSelect = {

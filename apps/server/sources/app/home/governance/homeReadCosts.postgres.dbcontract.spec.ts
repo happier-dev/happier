@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAccountListResultV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, HomeAccountListResultV1Schema, HomeBillingQueueListResultV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -38,6 +39,62 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         await client?.$disconnect();
         await shutdownDbClient();
         vi.unstubAllEnvs();
+    });
+
+    it('reads an empty Billing Queue at constant SQL cost as healthy Accounts grow', async () => {
+        const owner = await db.account.create({ data: { homeRole: 'owner', encryptionMode: 'plain' } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const prefix = `queue-cost-${owner.id}-`;
+        const payerId = `${prefix}payer`;
+        const originalTransaction = db.$transaction;
+        const originalPlans = process.env.HAPPIER_PLANS__CONFIG;
+        const tracedClient = client!;
+        db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(tracedClient.$transaction, tracedClient, args);
+        } });
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        try {
+            await withAuthenticatedTestApp(homeGovernanceRoutes, async app => {
+                const readQueue = async () => {
+                    statements.length = 0;
+                    const response = await app.inject({ method: 'POST',
+                        url: homeDomainActionPathForMethod('home.billing.queue.list', 'POST'),
+                        headers: { authorization: `Bearer ${token}` }, payload: { issuesOnly: true, limit: 1 } });
+                    expect(response.statusCode).toBe(200);
+                    return { queue: HomeBillingQueueListResultV1Schema.parse(response.json()),
+                        reads: statements.filter(({ query }) => /^\s*(?:SELECT|WITH)\b/i.test(query)).length };
+                };
+                const small = await readQueue();
+                expect(small.queue).toEqual({ items: [], nextCursor: null });
+                const readWithPayer = async () => {
+                    await db.account.create({ data: { id: payerId, encryptionMode: 'plain', plan: 'pro', planSource: 'polar' } });
+                    try {
+                        const result = await readQueue();
+                        expect(result.queue.items).toMatchObject([{ accountId: payerId, issueReasons: ['provider_recovery'] }]);
+                        expect(result.queue.nextCursor).toBeNull();
+                        return result.reads;
+                    } finally {
+                        await db.account.delete({ where: { id: payerId } });
+                    }
+                };
+                const smallWithPayer = await readWithPayer();
+                await db.account.createMany({ data: Array.from({ length: 2 * HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 }, (_, index) => ({
+                    id: `${prefix}${index}`, encryptionMode: 'plain' as const,
+                })) });
+                const large = await readQueue();
+                expect(large.queue).toEqual(small.queue);
+                const largeWithPayer = await readWithPayer();
+                console.info('HOME_BILLING_QUEUE_SQL_COST', { small: small.reads, large: large.reads, smallWithPayer, largeWithPayer });
+                expect(small.reads).toBeGreaterThan(0);
+                expect(large.reads).toBe(small.reads);
+                expect(largeWithPayer).toBe(smallWithPayer);
+            }, { authentication: 'real' });
+        } finally {
+            db.$transaction = originalTransaction;
+            if (originalPlans === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = originalPlans;
+            await db.account.deleteMany({ where: { OR: [{ id: owner.id }, { id: { startsWith: prefix } }] } });
+        }
     });
 
     it('keeps page-open reads constant as the Home grows from one Account to 201', async () => {
