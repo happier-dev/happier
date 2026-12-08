@@ -117,6 +117,7 @@ export async function buildServerBinaryArtifactPayload({
   await rm(payloadDir, { recursive: true, force: true });
   await mkdir(payloadDir, { recursive: true });
 
+  const buildRunnerEntrypoint = join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs');
   const executableName = resolveExecutableName({ baseName: 'happier-server', target });
   await compileBinary({
     entrypoint,
@@ -126,7 +127,7 @@ export async function buildServerBinaryArtifactPayload({
     externals,
     bunCommand,
     runCommand,
-    buildRunnerEntrypoint: join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildBunBinary.mjs'),
+    buildRunnerEntrypoint,
   });
 
   const migrationSourceEntrypoint = join(repoRoot, 'apps', 'server', 'scripts', 'runtime', 'migrateFullRuntime.ts');
@@ -140,6 +141,7 @@ export async function buildServerBinaryArtifactPayload({
     externals: [],
     bunCommand,
     runCommand,
+    buildRunnerEntrypoint,
   });
   await mkdir(join(payloadDir, 'runtime'), { recursive: true });
   await compilePrismaBinary({
