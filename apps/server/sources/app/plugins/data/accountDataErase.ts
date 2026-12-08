@@ -15,9 +15,7 @@ import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
-import { cancelPolarAccountSubscriptionsForErasure } from '@/app/billing/accountPlanSubscription';
-import { createPolarClient, readPolarConfig } from '@/app/billing/polarClient';
-import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
+import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
@@ -980,17 +978,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     // The actor was admitted above; Phase C finishes this admitted invocation.
     const capturedLocators = preflight.locators;
 
-    const polarConfig = readPolarConfig(process.env);
-    if (polarConfig) {
-        try {
-            await cancelPolarAccountSubscriptionsForErasure(createPolarClient(polarConfig), input.accountId);
-        } catch {
-            warn({ module: 'account-erasure', reason: 'polar_cancel_pending' }, 'Polar cancellation remains pending');
-            return { status: 'disabled_pending_completion' };
-        }
-    }
-
-    if (!await eraseBackupVaultForAccount(input.accountId, process.env)) {
+    if (!await finishHostedAccountErasure({ accountId: input.accountId, env: process.env })) {
         return { status: "disabled_pending_completion" };
     }
 
