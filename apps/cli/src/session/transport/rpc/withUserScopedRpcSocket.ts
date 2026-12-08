@@ -212,6 +212,62 @@ export async function withUserScopedRpcSocket<R>(
   params.signal?.throwIfAborted();
   const connectionOptions = { ...params, clientPurpose: 'scoped-rpc' };
   if (params.reattachOnReconnect) {
+    const shared = acquireSharedUserScopedSocket({
+      token: params.token,
+      ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+      ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+      connectTimeoutMs: params.connectTimeoutMs,
+    });
+    if (shared) {
+      const attemptController = new AbortController();
+      let disconnectedDuringAttempt = false;
+      let connectFailedTransient = false;
+      const onCallerAbort = () => attemptController.abort(params.signal?.reason);
+      const onDisconnect = () => {
+        disconnectedDuringAttempt = true;
+        attemptController.abort();
+      };
+      params.signal?.addEventListener('abort', onCallerAbort, { once: true });
+      shared.entry.connection.socket.on('disconnect', onDisconnect);
+      if (params.signal?.aborted) onCallerAbort();
+      try {
+        const connect = async () => {
+          try {
+            await awaitUserScopedRpcConnect(shared.entry.connected, attemptController.signal);
+          } catch (error) {
+            if (params.signal?.aborted) throw error;
+            const probe = classifyTransportErrorToProbeResult(error);
+            if (probe?.status === 'auth_failed') {
+              throw createAuthenticationHttpStatusError(
+                probe.statusCode === 403 ? 403 : 401,
+                'RPC observation authentication failed',
+              );
+            }
+            if (!(error instanceof RpcError)) {
+              connectFailedTransient = true;
+            }
+            throw error;
+          }
+        };
+        const value = await run(shared.entry.connection.socket, connect, attemptController.signal);
+        if (!disconnectedDuringAttempt && !attemptController.signal.aborted) {
+          return value;
+        }
+      } catch (error) {
+        if (!disconnectedDuringAttempt && !connectFailedTransient) {
+          throw error;
+        }
+      } finally {
+        params.signal?.removeEventListener('abort', onCallerAbort);
+        shared.entry.connection.socket.off('disconnect', onDisconnect);
+      }
+      if (params.signal?.aborted) {
+        params.signal.throwIfAborted();
+      }
+      // Shared socket disconnected or failed transiently: evict it and hand off
+      // seamlessly to the managed connection supervisor below.
+      shared.evictIfCurrent();
+    }
     let current: Readonly<{ socket: RpcSocket; signal: AbortController }> | null = null;
     const abortCurrent = () => { current?.signal.abort(); };
     let resolveResult!: (result: R) => void;

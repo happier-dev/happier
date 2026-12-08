@@ -103,8 +103,23 @@ export function gitCommandUsesIdentity(args: readonly string[]): boolean {
   }
 }
 
+const EXPLICIT_GIT_IDENTITY_ENV_KEYS = [
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+] as const;
+
+function hasCompleteExplicitGitIdentityEnv(env: Record<string, string | undefined> | undefined): boolean {
+  if (!env) return false;
+  return EXPLICIT_GIT_IDENTITY_ENV_KEYS.every((key) => typeof env[key] === 'string');
+}
+
 /** Resolve once per repository per admitted operation, through its already-selected process port. */
 export async function applyGitIdentity(input: ScmCommandInput, run: ScmCommandRunner): Promise<ScmCommandInput> {
+  // `resolved.environment` only supplies the four author/committer variables and
+  // is overridden by `input.env`; skip probing Git when the caller already set all four.
+  if (hasCompleteExplicitGitIdentityEnv(input.env)) return input;
   const resolved = await resolveScmGitIdentity(input.cwd, run);
   if (!resolved) return input;
   return { ...input, env: { ...resolved.environment, ...input.env } };

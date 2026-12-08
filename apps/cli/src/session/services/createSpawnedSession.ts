@@ -50,7 +50,7 @@ import {
   lookupSessionsByTags,
 } from '@/session/transport/http/sessionsHttp';
 import { readSessionMetadataViews, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { summarizeSessionRecord, summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
@@ -60,6 +60,7 @@ import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessio
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { submitSpawnInitialInput } from './submitSpawnInitialInput';
+import { runWithScopedSessionTransportSeed } from './resolveSessionTransportContext';
 import { abandonSpawnedSessionBestEffort, awaitSpawnedSessionId, type SpawnSessionNonceResolver } from './awaitSpawnedSessionId';
 import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
 import { requestSessionStop } from './requestSessionStop';
@@ -956,7 +957,7 @@ async function createSeededSpawnedSession(args: Readonly<{
       // The committed Session is settled here; the initial input flows through
       // the one Message-owned admission owner so the disposition is the exact
       // admission outcome, never a fabricated acceptance.
-      const initialInput = await submitSpawnInitialInput({
+      const submitSeededInput = () => submitSpawnInitialInput({
         credentials: params.credentials,
         serverIdentityId: params.serverIdentityId,
         ...(params.serverId ? { serverId: params.serverId } : {}),
@@ -971,6 +972,14 @@ async function createSeededSpawnedSession(args: Readonly<{
         ...(params.deferLaunch ? { resumeInactiveSession: false as const } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
+      const initialInput = params.deferLaunch
+        ? await runWithScopedSessionTransportSeed({
+            sessionId,
+            token: params.credentials.token,
+            rawSession: created.session,
+            ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+          }, submitSeededInput)
+        : await submitSeededInput();
       return initialInput;
     },
   });
@@ -996,6 +1005,20 @@ async function createSeededSpawnedSession(args: Readonly<{
 }
 
 export async function createSpawnedSession(
+  params: CreateSpawnedSessionParams,
+): Promise<Readonly<{
+  disposition: 'created' | 'rejoined';
+  sessionId: string;
+  organizationPlacement: SessionOrganizationPlacementV1;
+  initialInput: SessionSpawnNewInitialInputDispositionV1;
+  session?: SessionSummary;
+  filesNotCopied?: SessionForkFilesNotCopiedV1;
+  attestedContext?: SessionAttestedContextV1;
+}>> {
+  return await withSharedMachineRpcTransport(() => createSpawnedSessionInTransportScope(params));
+}
+
+async function createSpawnedSessionInTransportScope(
   params: CreateSpawnedSessionParams,
 ): Promise<Readonly<{
   disposition: 'created' | 'rejoined';
@@ -1383,7 +1406,12 @@ export async function createSpawnedSession(
         legacyMetadataLabel: params.legacyMetadataLabel,
       });
       logRequesterSessionSettlement({ sessionId: existing.id, operationId: params.launchOperationId }, 'rejoined', 'rejoined');
-      const initialInput = await submitSpawnInitialInput({
+      const initialInput = await runWithScopedSessionTransportSeed({
+        sessionId: existing.id,
+        token: params.credentials.token,
+        rawSession: existing,
+        accountEncryptionCurrentness,
+      }, () => submitSpawnInitialInput({
         credentials: params.credentials,
         serverIdentityId: params.serverIdentityId,
         ...(params.serverId ? { serverId: params.serverId } : {}),
@@ -1396,7 +1424,7 @@ export async function createSpawnedSession(
         machineAdmissionTransport: params.machineAdmissionTransport,
         ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
-      });
+      }));
       const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
@@ -1861,7 +1889,12 @@ export async function createSpawnedSession(
       legacyMetadataLabel: params.legacyMetadataLabel,
     });
   }
-  const initialInput = await submitInitialInput(sessionCreationOutcome.disposition === 'rejoined' ? rawSession : undefined);
+  const initialInput = await runWithScopedSessionTransportSeed({
+    sessionId,
+    token: params.credentials.token,
+    rawSession,
+    ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+  }, () => submitInitialInput(sessionCreationOutcome.disposition === 'rejoined' ? rawSession : undefined));
   const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
 
   return {

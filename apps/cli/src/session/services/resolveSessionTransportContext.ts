@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -70,6 +72,44 @@ async function fetchSessionTransportRecord(params: Readonly<{
     });
 }
 
+type ScopedSessionTransportSeed = {
+    readonly sessionId: string;
+    readonly token: string;
+    readonly serverHttpBaseUrl: string;
+    readonly rawSession: RawSessionRecord;
+    readonly accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+    consumed: boolean;
+};
+
+const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed>();
+
+/**
+ * Supplies a just-fetched exact Session record (and optional host-admitted
+ * Account encryption currentness) to the single immediate downstream
+ * `resolveSessionTransportContext` call on the same Home and token.
+ * Strictly one-shot and ignored for signed Action requests.
+ */
+export function runWithScopedSessionTransportSeed<T>(
+    seed: Readonly<{
+        sessionId: string;
+        token: string;
+        rawSession: RawSessionRecord;
+        accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+    }>,
+    run: () => T,
+): T {
+    return scopedSessionTransportSeedStorage.run({
+        sessionId: seed.sessionId,
+        token: seed.token,
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        rawSession: seed.rawSession,
+        ...(seed.accountEncryptionCurrentness
+            ? { accountEncryptionCurrentness: seed.accountEncryptionCurrentness }
+            : {}),
+        consumed: false,
+    }, run);
+}
+
 export async function resolveSessionTransportContext(params: Readonly<{
     reason: SessionSnapshotRefreshReason;
     credentials: StoredCredentials;
@@ -113,7 +153,25 @@ export async function resolveSessionTransportContext(params: Readonly<{
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
         throw createExternalActionHeaderRefusalError();
     }
-    const accountEncryptionCurrentnessRead = (params.usage === 'read' && !currentnessAuthorizationHeaders
+    const scopedSeedCandidate = !params.resolveAuthorizationHeaders
+        ? scopedSessionTransportSeedStorage.getStore()
+        : undefined;
+    const scopedSeed = scopedSeedCandidate
+        && !scopedSeedCandidate.consumed
+        && scopedSeedCandidate.sessionId === params.idOrPrefix
+        && scopedSeedCandidate.token === params.credentials.token
+        && scopedSeedCandidate.serverHttpBaseUrl === resolveServerHttpBaseUrl()
+        ? scopedSeedCandidate
+        : null;
+    if (scopedSeed) {
+        scopedSeed.consumed = true;
+    }
+    const accountEncryptionCurrentnessRead = scopedSeed?.accountEncryptionCurrentness
+        ? Promise.resolve(scopedSeed.accountEncryptionCurrentness).then(currentness => {
+            phase('account_currentness', resolutionStartedAt);
+            return currentness;
+        })
+        : (params.usage === 'read' && !currentnessAuthorizationHeaders
         ? readAccountEncryptionCurrentnessForRead({
             credentials: params.credentials, token: params.credentials.token,
             ...(params.signal ? { signal: params.signal } : {}),
@@ -162,8 +220,11 @@ export async function resolveSessionTransportContext(params: Readonly<{
         throw error;
     }).then(currentness => { phase('account_currentness', resolutionStartedAt); return currentness; });
     const lookupStartedAt = performance.now();
-    const knownSession = params.session && !params.resolveAuthorizationHeaders && params.session.id === params.idOrPrefix
-        ? params.session : null;
+    const knownSession = !params.resolveAuthorizationHeaders
+        ? (params.session && params.session.id === params.idOrPrefix
+            ? params.session
+            : scopedSeed?.rawSession ?? null)
+        : null;
     const sessionLookup = knownSession
         ? Promise.resolve<ResolveSessionIdResult>({ ok: true, sessionId: knownSession.id, rawSession: knownSession })
         : resolveSessionIdOrPrefix({

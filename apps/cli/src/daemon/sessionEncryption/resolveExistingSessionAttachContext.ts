@@ -23,6 +23,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingExecutionRunIds } from '@/api/session/pendingQueueState';
 import { isSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,6 +32,8 @@ import { logger } from '@/ui/logger';
 const EXISTING_SESSION_ATTACH_DETAIL_CONCURRENCY = 4;
 let activeExistingSessionAttachDetailReads = 0;
 const pendingExistingSessionAttachDetailReadSlots: Array<() => void> = [];
+type RawExistingSessionAttachDetail = Awaited<ReturnType<typeof fetchSessionByIdCompat>>;
+const inFlightExistingSessionAttachDetailReads = new Map<string, Promise<RawExistingSessionAttachDetail>>();
 
 export type ExistingSessionAttachContext = Readonly<{
   ok: true;
@@ -399,6 +402,11 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   token: string;
   sessionId: string;
   credentials: StoredCredentials | null;
+  /** Already-fetched exact Session record from the same caller operation; skips a duplicate detail GET. */
+  rawSession?: Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'];
+  /** Already-observed Account encryption mode from the same caller operation; skips a duplicate currentness read. */
+  accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
+  openedBirth?: OpenedSessionBirth;
 }>): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
   const token = normalizeString(_params.token);
   const sessionId = normalizeString(_params.sessionId);
@@ -410,23 +418,58 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   const marks: { slotAcquired?: number; detailRead?: number; currentness?: number } = {};
   const elapsed = (at: number | undefined) => at === undefined ? null : Math.round(at - startedAt);
   try {
-    const [raw, accountEncryptionCurrentness] = await Promise.all([
-      withExistingSessionAttachDetailReadSlot(async () => {
+    const readDetail = (): Promise<Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'] | null> => {
+      if (_params.rawSession) {
+        marks.slotAcquired = performance.now();
+        marks.detailRead = marks.slotAcquired;
+        return Promise.resolve(_params.rawSession);
+      }
+      const key = JSON.stringify([resolveServerHttpBaseUrl(), token, sessionId]);
+      const existingInFlight = inFlightExistingSessionAttachDetailReads.get(key);
+      if (existingInFlight) {
+        marks.slotAcquired = performance.now();
+        return existingInFlight.finally(() => { marks.detailRead = performance.now(); });
+      }
+      const pending = withExistingSessionAttachDetailReadSlot(async () => {
         marks.slotAcquired = performance.now();
         try {
           return await fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' });
         } finally {
           marks.detailRead = performance.now();
         }
-      }),
-      readAccountEncryptionCurrentnessForRead({ token }).finally(() => { marks.currentness = performance.now(); }),
+      }).finally(() => {
+        if (inFlightExistingSessionAttachDetailReads.get(key) === pending) {
+          inFlightExistingSessionAttachDetailReads.delete(key);
+        }
+      });
+      inFlightExistingSessionAttachDetailReads.set(key, pending);
+      return pending;
+    };
+
+    const readAccountEncryptionMode = (): Promise<AccountEncryptionCurrentnessResponse['mode']> => {
+      if (_params.accountEncryptionMode) {
+        marks.currentness = performance.now();
+        return Promise.resolve(_params.accountEncryptionMode);
+      }
+      return readAccountEncryptionCurrentnessForRead({
+        token,
+        ...(_params.credentials ? { credentials: _params.credentials } : {}),
+      }).then((currentness) => currentness.mode).finally(() => {
+        marks.currentness = performance.now();
+      });
+    };
+
+    const [raw, accountEncryptionMode] = await Promise.all([
+      readDetail(),
+      readAccountEncryptionMode(),
     ]);
     if (!raw) return { ok: false, reason: 'sessionNotFound' };
 
     return await buildExistingSessionAttachContext({
       rawSession: raw,
       credentials: _params.credentials,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
+      accountEncryptionMode,
+      ...(_params.openedBirth ? { openedBirth: _params.openedBirth } : {}),
     });
   } catch (error) {
     const diagnostic = {

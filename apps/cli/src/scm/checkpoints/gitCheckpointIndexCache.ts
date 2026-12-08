@@ -1,6 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
     createScmTemporaryIndex,
@@ -278,6 +280,133 @@ export async function hasIgnoreOrAttributeRuleChangeBetweenTrees(input: Readonly
     return false;
 }
 
+export type TempIndexStatIdentity = FileStatFingerprint;
+
+export async function readTempIndexStatIdentity(indexPath: string): Promise<TempIndexStatIdentity | null> {
+    try {
+        return await statFingerprint(currentWorkspaceSource(), indexPath);
+    } catch {
+        return null;
+    }
+}
+
+export function isTempIndexStatUnchanged(
+    before: TempIndexStatIdentity | null,
+    after: TempIndexStatIdentity | null,
+): boolean {
+    if (!before || !after || before.ino <= 0) return false;
+    return fingerprintsEqual(before, after);
+}
+
+const SHA1_OID_PATTERN = /^[a-f0-9]{40}$/;
+const NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN = /\b(?:sharedrepository|objectformat|refstorage)\s*=/i;
+const GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS = [
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_DIR',
+    'GIT_COMMON_DIR',
+    'GIT_AUTHOR_DATE',
+    'GIT_COMMITTER_DATE',
+] as const;
+
+/**
+ * Fast-path writer for standard local SHA-1 + `files`-ref-storage repositories.
+ * Produces a byte-identical root commit object and atomic loose ref update without
+ * spawning `git commit-tree` + `git update-ref`. Fails closed (`null`) on any
+ * non-standard Git layout, extension, env override, remote workspace, or fs error
+ * so callers fall back transparently to Git subprocesses.
+ */
+export async function tryPublishLooseCheckpointCommitAndRef(input: Readonly<{
+    sourceIndexPath: string;
+    treeSha: string;
+    message: string;
+    ref: string;
+    authorName: string;
+    authorEmail: string;
+    committerName: string;
+    committerEmail: string;
+}>): Promise<string | null> {
+    const source = currentWorkspaceSource();
+    if (source.kind !== 'local' || !source.filePublication) return null;
+    if (!SHA1_OID_PATTERN.test(input.treeSha)) return null;
+    if (
+        !input.ref.startsWith('refs/happier/checkpoints/')
+        || input.ref.includes('..')
+        || input.ref.includes('\0')
+        || input.ref.includes('\\')
+    ) {
+        return null;
+    }
+    const env = sessionProcessEnvironment();
+    for (const key of GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS) {
+        const value = env[key];
+        if (typeof value === 'string' && value.trim().length > 0) return null;
+    }
+
+    const gitDir = dirname(input.sourceIndexPath);
+    let tmpObjPath: string | null = null;
+    let tmpRefPath: string | null = null;
+    try {
+        const commonGitDir = await resolveCommonGitDir(source, gitDir);
+        const objectsDir = join(commonGitDir, 'objects');
+        const [objectsStat, reftableStat, commonConfigRaw, gitDirConfigRaw] = await Promise.all([
+            statFingerprint(source, objectsDir),
+            statFingerprint(source, join(commonGitDir, 'reftable')),
+            source.readFile(join(commonGitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
+            commonGitDir === gitDir
+                ? Promise.resolve<string | null>(null)
+                : source.readFile(join(gitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
+        ]);
+        if (!objectsStat || reftableStat !== null || commonConfigRaw === null) return null;
+        if (NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(commonConfigRaw)) return null;
+        if (gitDirConfigRaw !== null && NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(gitDirConfigRaw)) return null;
+
+        const timestampSec = Math.floor(Date.now() / 1000);
+        const commitBody = Buffer.from(
+            `tree ${input.treeSha}\n`
+            + `author ${input.authorName} <${input.authorEmail}> ${timestampSec} +0000\n`
+            + `committer ${input.committerName} <${input.committerEmail}> ${timestampSec} +0000\n`
+            + '\n'
+            + input.message,
+            'utf8',
+        );
+        const commitHeader = Buffer.from(`commit ${commitBody.length}\0`, 'utf8');
+        const store = Buffer.concat([commitHeader, commitBody]);
+        const commitSha = createHash('sha1').update(store).digest('hex');
+
+        const objDir = join(objectsDir, commitSha.slice(0, 2));
+        const objPath = join(objDir, commitSha.slice(2));
+        const existingObj = await statFingerprint(source, objPath);
+        if (!existingObj) {
+            const compressed = deflateSync(store, { level: 1 });
+            await source.mkdir(objDir, { recursive: true });
+            tmpObjPath = join(objDir, `tmp_obj_${randomUUID()}`);
+            await source.writeFile(tmpObjPath, compressed);
+            await source.rename(tmpObjPath, objPath);
+            tmpObjPath = null;
+        }
+
+        const refPath = join(commonGitDir, ...input.ref.split('/'));
+        await source.mkdir(dirname(refPath), { recursive: true });
+        tmpRefPath = `${refPath}.${randomUUID()}.tmp`;
+        await source.writeFile(tmpRefPath, Buffer.from(`${commitSha}\n`, 'utf8'));
+        await source.rename(tmpRefPath, refPath);
+        tmpRefPath = null;
+
+        return commitSha;
+    } catch {
+        for (const leftover of [tmpObjPath, tmpRefPath]) {
+            if (!leftover) continue;
+            try {
+                await source.rm(leftover, { force: true });
+            } catch {
+                // Best-effort cleanup.
+            }
+        }
+        return null;
+    }
+}
+
 /**
  * Best-effort atomic persistence of the expanded temporary checkpoint index
  * and its validation stamp beside `.git/index`. Never throws or alters capture outcome.
@@ -290,6 +419,7 @@ export async function persistCheckpointIndexCacheBestEffort(input: Readonly<{
     anchorRef: string;
     anchorCommitSha: string;
     anchorTreeSha: string;
+    reuseUnchangedCacheIndex?: boolean;
 }>): Promise<void> {
     const source = currentWorkspaceSource();
     if (!source.filePublication) return;
@@ -301,21 +431,41 @@ export async function persistCheckpointIndexCacheBestEffort(input: Readonly<{
     try {
         const commonGitDir = await resolveCommonGitDir(source, gitDir);
         const watchedPaths = listWatchedIgnoreAndConfigPaths(input.repoRoot, gitDir, commonGitDir);
-        const [sourceIndexFp, tempStat, watchedFiles] = await Promise.all([
-            statFingerprint(source, input.sourceIndexPath),
-            source.stat(input.tempIndexPath),
-            readWatchedFingerprints(source, watchedPaths),
-        ]);
+        let cacheIndexFp: FileStatFingerprint | null = null;
+        let sourceIndexFp: FileStatFingerprint | null = null;
+        let watchedFiles: Readonly<Record<string, FileStatFingerprint | null>> = {};
 
-        // Clamp the cached index mtime to no newer than when `git add` started so any file
-        // edited during or in the same second as staging stays racy-clean on the next capture.
-        const clampedMs = Math.min(input.addStartedAtMs, tempStat.mtimeMs);
-        const clampedDate = new Date(clampedMs);
-        await source.filePublication.setFileTimes(input.tempIndexPath, clampedDate, clampedDate);
+        if (input.reuseUnchangedCacheIndex) {
+            const [srcFp, existingCacheFp, watched] = await Promise.all([
+                statFingerprint(source, input.sourceIndexPath),
+                statFingerprint(source, cacheIndexPath),
+                readWatchedFingerprints(source, watchedPaths),
+            ]);
+            sourceIndexFp = srcFp;
+            watchedFiles = watched;
+            cacheIndexFp = existingCacheFp;
+        }
 
-        // Re-stat after clamping to capture the exact persisted fingerprint paired with the renamed file.
-        const cacheIndexFp = await statFingerprint(source, input.tempIndexPath);
-        if (!cacheIndexFp) return;
+        if (!cacheIndexFp) {
+            const [srcFp, tempStat, watched] = await Promise.all([
+                statFingerprint(source, input.sourceIndexPath),
+                source.stat(input.tempIndexPath),
+                readWatchedFingerprints(source, watchedPaths),
+            ]);
+            sourceIndexFp = srcFp;
+            watchedFiles = watched;
+
+            // Clamp the cached index mtime to no newer than when `git add` started so any file
+            // edited during or in the same second as staging stays racy-clean on the next capture.
+            const clampedMs = Math.min(input.addStartedAtMs, tempStat.mtimeMs);
+            const clampedDate = new Date(clampedMs);
+            await source.filePublication.setFileTimes(input.tempIndexPath, clampedDate, clampedDate);
+
+            // Re-stat after clamping to capture the exact persisted fingerprint paired with the renamed file.
+            cacheIndexFp = await statFingerprint(source, input.tempIndexPath);
+            if (!cacheIndexFp) return;
+            await source.rename(input.tempIndexPath, cacheIndexPath);
+        }
 
         const meta: CheckpointIndexCacheMetaV1 = {
             v: 1,
@@ -331,7 +481,6 @@ export async function persistCheckpointIndexCacheBestEffort(input: Readonly<{
             anchorTreeSha: input.anchorTreeSha,
         };
 
-        await source.rename(input.tempIndexPath, cacheIndexPath);
         await source.writeFile(metaTempPath, Buffer.from(JSON.stringify(meta), 'utf8'));
         await source.rename(metaTempPath, cacheMetaPath);
     } catch {
