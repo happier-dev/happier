@@ -48,9 +48,11 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     } finally { releaseSession?.(); scheduler.dispose(); }
   });
 
-  it.each([1_000, 2_000])('releases the original Pending hold at fresh window %s, including after sleeping through its reset', async resumedAt => {
+  it.each([1_000, 2_000, 3_000])('releases the original Pending hold at fresh window %s, including after a missed reset and billing renewal', async resumedAt => {
     vi.useFakeTimers(); vi.setSystemTime(500);
-    const previous = snapshot(500, 1_000);
+    const subscription = { status: 'subscribed' as const, renewal: 'on' as const,
+      observedAtMs: 500, staleAfterMs: 1_000, currentPeriodEndAtMs: 2_500 };
+    const previous = { ...snapshot(500, 1_000), planLabel: 'Pro', subscription };
     const reset = { source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' } as const,
       recordId: previous.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
     let rows = [{ localId: 'pending', reset }];
@@ -71,7 +73,9 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(released).toEqual([]);
     vi.setSystemTime(resumedAt);
-    current = snapshot(resumedAt, resumedAt + 1_000);
+    current = { ...snapshot(resumedAt, resumedAt + 1_000), planLabel: previous.planLabel,
+      subscription: { ...subscription, observedAtMs: resumedAt,
+        currentPeriodEndAtMs: resumedAt >= subscription.currentPeriodEndAtMs ? 9_000 : subscription.currentPeriodEndAtMs } };
     await scheduler.reconcilePendingResetStartsForTrackedSessions();
     expect(released).toEqual(['pending']);
     expect(resumed).toEqual([]);

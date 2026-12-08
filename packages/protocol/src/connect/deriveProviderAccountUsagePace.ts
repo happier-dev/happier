@@ -292,18 +292,20 @@ function compareWindowObservations(current: ProviderAccountUsagePaceReading, met
     const previousPeriod = previous.subscription;
     const currentPeriod = current.subscription;
     if (previousFacts.periodStartAtMs !== currentFacts.periodStartAtMs || previousFacts.periodEndAtMs !== currentFacts.periodEndAtMs) {
-      const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
-      const afterWindow = currentWindow;
-      const beforeIdentity = beforeWindow && deriveProviderAccountUsagePaceWindowIdentity(beforeWindow);
-      const afterIdentity = afterWindow && deriveProviderAccountUsagePaceWindowIdentity(afterWindow);
-      const alignedRollover = beforeIdentity && afterIdentity
-        && beforeIdentity.windowDurationMs === afterIdentity.windowDurationMs
-        && beforeIdentity.resetAtMs === afterIdentity.windowStartAtMs
-        && previousPeriod?.currentPeriodStartAtMs === beforeIdentity.windowStartAtMs
-        && previousPeriod?.currentPeriodEndAtMs === beforeIdentity.resetAtMs
-        && currentPeriod?.currentPeriodStartAtMs === afterIdentity.windowStartAtMs
-        && currentPeriod?.currentPeriodEndAtMs === afterIdentity.resetAtMs;
-      if (!alignedRollover) return 'entitlement_changed';
+      // Billing dates and quota reset dates can run on different clocks.
+      const previousEnd = previousFacts.periodEndAtMs;
+      const currentStart = currentFacts.periodStartAtMs;
+      const currentEnd = currentFacts.periodEndAtMs;
+      const samePlan = previousFacts.planLabel !== null && previousFacts.planLabel === currentFacts.planLabel;
+      const renewed = previousPeriod?.status === 'subscribed' && currentPeriod?.status === 'subscribed'
+        && previousPeriod.renewal === 'on' && currentPeriod.renewal === 'on'
+        && previousEnd !== null && currentEnd !== null
+        && previous.observedAtMs <= previousEnd && previousPeriod.observedAtMs < previousEnd
+        && previousEnd <= current.observedAtMs && previousEnd <= currentPeriod.observedAtMs
+        && current.observedAtMs < currentEnd && currentPeriod.observedAtMs < currentEnd
+        && (currentStart === null || (previousEnd <= currentStart && currentStart <= Math.min(current.observedAtMs, currentPeriod.observedAtMs)))
+        && (samePlan || currentStart === previousEnd);
+      if (!renewed) return 'entitlement_changed';
     }
     if (operands.readDenominator(before) !== operands.readDenominator(after)) return 'denominator_changed';
     witnessedPlanLabel = observedLabel ?? previousFacts.planLabel;

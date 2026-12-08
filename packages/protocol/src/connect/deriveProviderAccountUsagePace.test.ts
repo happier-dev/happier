@@ -207,6 +207,8 @@ describe('accepted provider usage pace', () => {
     const current = snapshot(1250); current.meters[0]!.resetsAt = 2000;
     current.subscription = { ...previous.subscription, observedAtMs: 1250, currentPeriodStartAtMs: 1000, currentPeriodEndAtMs: 2000 };
     expect(readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId: 'weekly' })).toBeNull();
+    expect(hasProviderAccountUsageWitnessedReset({ previous: { ...previous, observedAtMs: 1000, fetchedAtMs: 1000 },
+      current, meterId: 'weekly', nowMs: 1250 })).toBe(true);
     current.subscription.renewal = 'off';
     expect(readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId: 'weekly' })).toBe('entitlement_changed');
   });

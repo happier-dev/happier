@@ -83,6 +83,27 @@ describe('Pending reset start readiness', () => {
       observedAtMs: 1_500, fetchedAtMs: 2_000 }, nowMs: 2_000 }))
       .toEqual({ status: 'waiting', reason: 'window_changed' });
   });
+  it('releases the original hold after an observed renewal with a separate billing clock', () => {
+    const input = readinessInput();
+    const witness = { ...input.witness, planLabel: 'Pro', subscription: {
+      status: 'subscribed' as const, renewal: 'on' as const, observedAtMs: 500, staleAfterMs: 1_000,
+      currentPeriodEndAtMs: 2_500,
+    } };
+    expect(evaluatePendingResetStartAdmissionV1({ ...input, witness, current: witness, nowMs: 750 }))
+      .toEqual({ status: 'available' });
+
+    // Codex reports a billing end without a billing start, independently of its quota resets.
+    const current = { ...snapshot(3_250, 4_000), planLabel: 'Pro', subscription: {
+      ...witness.subscription, observedAtMs: 3_250, currentPeriodEndAtMs: 9_000,
+    } };
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current, nowMs: 3_250 }))
+      .toEqual({ status: 'ready' });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: { ...current, planLabel: 'Basic' }, nowMs: 3_250 }))
+      .toEqual({ status: 'waiting', reason: 'entitlement_changed' });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: { ...current,
+      subscription: { ...current.subscription, observedAtMs: 2_450 },
+    }, nowMs: 3_250 })).toEqual({ status: 'waiting', reason: 'entitlement_changed' });
+  });
   it('refuses a historical observation that did not load usage', () => {
     const input = readinessInput();
     expect(evaluatePendingResetStartReadinessV1({ ...input, witness: { ...input.witness, state: 'loaded_empty' } })).toEqual({ status: 'waiting', reason: 'witness_unavailable' });
