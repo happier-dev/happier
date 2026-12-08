@@ -62,6 +62,7 @@ import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
 import { ServiceStatusDot } from './ServiceStatusDot';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
+    formatServiceRowDisplayAddress,
     ServiceRowView,
     type ServiceRowCopyUrlHandler,
     type ServiceRowForgetHandler,
@@ -70,6 +71,7 @@ import {
     type ServiceRowStartHandler,
     type ServiceRowTerminateHandler,
 } from './ServiceRowView';
+import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 /** Each occurrence reads its actual Machine through the existing qualified owners. */
 function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
@@ -393,8 +395,11 @@ type DetectedLocalServicesPaneProps = Readonly<{
     scopeNote?: React.ReactNode;
     /** The host's Servers · Endpoints · Traces · Logs bar, when this checkout's capture can be read. */
     viewTabs?: React.ReactNode;
-    /** A capture view's body in place of the Servers list; the page header and the bar stay. */
-    viewBody?: React.ReactNode;
+    /**
+     * A capture view's body in place of the Servers list; the page header and the bar stay. It receives this
+     * checkout's running app to open, from the same row model the Servers list draws.
+     */
+    viewBody?: ((openApp: LocalServiceOpenApp | null) => React.ReactNode) | null;
     publicPreviewState?: LocalServicePublicPreviewState | null;
     /** The preview-access snapshot, when the host already holds it (a specimen); rows read the shared store otherwise. */
     previewState?: LocalServicePreviewState;
@@ -507,6 +512,16 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     );
 
     const sections = React.useMemo(() => groupLocalServiceRowsBySection(rows), [rows]);
+    // The running server people open to make traffic: the first open action the Servers list offers.
+    const onOpenServiceInBrowser = props.onOpenServiceInBrowser;
+    const openApp = React.useMemo((): LocalServiceOpenApp | null => {
+        if (!onOpenServiceInBrowser) return null;
+        const row = rows.find((candidate) => candidate.status === 'running' && candidate.primaryAction?.kind === 'open');
+        if (row?.primaryAction?.kind !== 'open') return null;
+        const target = row.primaryAction.openTarget;
+        return { name: row.title, address: formatServiceRowDisplayAddress(row) ?? row.title,
+            open: async () => onOpenServiceInBrowser(target) };
+    }, [onOpenServiceInBrowser, rows]);
     const findRunningOpenTarget = React.useCallback(
         (port: number, failedTarget: LocalServiceLaunchTarget) => selectRunningOpenTargetOnPort(rows, port, failedTarget),
         [rows],
@@ -800,7 +815,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                 <ConstrainedScreenContent>
                     {pageHeader}
                     {scopeBar}
-                    {props.viewBody}
+                    {props.viewBody(openApp)}
                 </ConstrainedScreenContent>
             </ScrollView>
         );

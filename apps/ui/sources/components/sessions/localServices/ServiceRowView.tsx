@@ -335,7 +335,7 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
 }
 
 /** Where a row answers, as people read it (`localhost:5173`): the facts line and the Address row say it the same way. */
-function formatServiceRowDisplayAddress(row: ServiceRow): string | null {
+export function formatServiceRowDisplayAddress(row: ServiceRow): string | null {
     return row.addressLabel
         ?? formatLocalServiceRowAddress(row)?.replace(/^https?:\/\//, '').replace(/^127\.0\.0\.1(?=:)/, 'localhost')
         ?? row.portLabel;

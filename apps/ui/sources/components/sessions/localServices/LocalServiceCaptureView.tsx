@@ -50,6 +50,9 @@ function alertCaptureFailure(error: unknown, reason: string): void {
 
 export type LocalServiceCaptureViewId = 'endpoints' | 'traces' | 'logs';
 
+/** This checkout's running dev server people open to make traffic (`localhost:3000`), from the Servers row model. */
+export type LocalServiceOpenApp = Readonly<{ name: string; address: string; open: () => Promise<unknown> }>;
+
 /** The checkout whose capture is read: the Project's admitted checkout, on the Machine that runs it. */
 export type LocalServiceCaptureWorktree = Readonly<{
   machineId: string;
@@ -99,6 +102,8 @@ export function LocalServiceCaptureView(
     machineName: string;
     onShowServers: () => void;
     restartSelectedService?: Readonly<{ name: string; run: () => Promise<unknown> }>;
+    /** Offered while capture waits for its first request: opening the app is what makes one (lab dbCapture-empty). */
+    openApp?: LocalServiceOpenApp | null;
     testID: string;
   }>,
 ): React.ReactElement {
@@ -161,6 +166,7 @@ export function LocalServiceCaptureView(
   }, [refresh]);
   const serviceAction = useLocalServiceActionRunner();
   const selected = props.restartSelectedService;
+  const openApp = props.openApp ?? null;
   const restarting = serviceAction.pendingId === 'restart';
   const restart = async () => {
     if (!selected || restarting) return;
@@ -274,7 +280,8 @@ export function LocalServiceCaptureView(
               : 'reading';
   const stale = bodyKind === 'list' && failed;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
-  const statusText = stale || gaps !== null || restartRequired
+  // Waiting already says capture is on and listening, so the bar does not repeat it as a bare "Capture on".
+  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'waiting'
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -368,6 +375,23 @@ export function LocalServiceCaptureView(
         iconName="globe"
         title={t('deploymentTelemetry.local.waitingTitle')}
         reason={t('deploymentTelemetry.local.waitingBody')}
+        {...(openApp ? {
+          action: {
+            label: t('localServices.actions.openA11y', { service: openApp.address }),
+            // It points to where traffic comes from; the app opens in the browser, not a step in this flow.
+            invitation: false,
+            busy: serviceAction.pendingId === 'open',
+            onPress: () => {
+              void serviceAction.run({
+                id: 'open',
+                serviceName: openApp.name,
+                failureTitle: t('localServices.actions.failureTitle.open', { service: openApp.name }),
+                action: openApp.open,
+              });
+            },
+            testID: `${testID}-open-app`,
+          },
+        } : {})}
       />
     ) : bodyKind === 'list' && data?.list === 'endpoints' ? (
       <CaptureEndpoints

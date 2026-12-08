@@ -86,6 +86,7 @@ function view(
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
   active = true,
   restartSelectedService?: { name: string; run: () => Promise<unknown> },
+  openApp?: { name: string; address: string; open: () => Promise<unknown> },
 ) {
   return (
     <AppPresentationPlatformProvider>
@@ -99,6 +100,7 @@ function view(
             machineName="MacBook Pro"
             onShowServers={() => {}}
             {...(restartSelectedService ? { restartSelectedService } : {})}
+            {...(openApp ? { openApp } : {})}
             testID="capture"
           />
         </TelemetryCaptureFixtureProvider>
@@ -541,6 +543,24 @@ describe('LocalServiceCaptureView', () => {
       expect(screen.findByTestId('capture-restart-action')?.props.accessibilityLabel).toBe('Restart');
       await screen.pressByTestIdAsync('capture-restart-action');
       expect(run).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
+  // DESIGN2-JUDGE-1208 dbCapture-empty: waiting for traffic offers the running app, and the bar adds no bare "Capture on".
+  it('offers to open the running app while it waits for the first request, and says it is waiting once', async () => {
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [] });
+    const open = vi.fn(async () => undefined);
+    const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, undefined,
+      { name: 'web', address: 'localhost:3000', open }));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-waiting')).not.toBeNull();
+      expect(screen.findByTestId('capture-open-app')?.props.accessibilityLabel).toBe('Open localhost:3000');
+      expect(screen.getTextContent()).not.toMatch(/Capture on/);
+      await screen.pressByTestIdAsync('capture-open-app');
+      expect(open).toHaveBeenCalledOnce();
     } finally { await screen.unmount(); }
   });
 

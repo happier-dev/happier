@@ -37,7 +37,7 @@ import { useProjectContext } from '@/components/projects/useProjectContext';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { LocalServiceCaptureView, type LocalServiceCaptureViewId, type LocalServiceCaptureWorktree } from './LocalServiceCaptureView';
+import { LocalServiceCaptureView, type LocalServiceCaptureViewId, type LocalServiceCaptureWorktree, type LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 type LocalServicesViewId = 'servers' | LocalServiceCaptureViewId;
 const CAPTURE_RESOURCE = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
@@ -185,7 +185,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
         />
     ) : null;
     const showServers = React.useCallback(() => setView('servers'), []);
-    const viewBody = worktree && shownView !== 'servers' ? (
+    const viewBody = worktree && shownView !== 'servers' ? (openApp: LocalServiceOpenApp | null) => (
         <LocalServiceCaptureView
             lifetime={captureLifetime}
             worktree={worktree}
@@ -193,6 +193,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             active={presented}
             machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
             onShowServers={showServers}
+            openApp={openApp}
             testID={`${props.testID}-capture`}
         />
     ) : null;
