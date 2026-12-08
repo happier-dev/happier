@@ -360,9 +360,6 @@ function buildUsageLimitDetailsFromProviderFailure(
   error: unknown,
   nowMs: number,
 ): SessionRuntimeUsageLimitDetailsV1 {
-  const details = readRecord(readRecord(error)?.details);
-  const declared = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit);
-  if (declared.success) return declared.data;
   const record = readRecord(error);
   const data = readRecord(record?.data);
   const timing = parseProviderResetAt({ body: data ?? error, headers: record?.headers ?? data?.headers, nowMs });
@@ -383,6 +380,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
+  measured: SessionRuntimeUsageLimitDetailsV1 | null,
 ): SessionRuntimeUsageLimitDetailsV1 | null {
   if (!classification) return null;
   const kind = normalizeNonEmptyString(classification.kind);
@@ -418,6 +416,12 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     recoverability: groupId && hasConnectedServiceRecovery ? 'switch_account' : 'wait',
     ...(limitCategory ? { limitCategory } : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
+    // The failed turn owns these observations. Recovery identity comes from the
+    // auth classification below, even when the turn had measured quota windows.
+    ...(measured?.utilization === undefined ? {} : { utilization: measured.utilization }),
+    ...(measured?.effectiveMeterId === undefined ? {} : { effectiveMeterId: measured.effectiveMeterId }),
+    ...(measured?.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measured.effectiveRemainingPct }),
+    ...(measured?.allWindows === undefined ? {} : { allWindows: measured.allWindows }),
     planType: normalizeNonEmptyString(classification.planType),
     ...(actionKind === 'open_url' && actionUrl ? { action: { kind: 'open_url', url: actionUrl } } : {}),
     ...(hasConnectedServiceRecovery ? {
@@ -589,9 +593,6 @@ export function classifyPrimarySessionRuntimeIssue(
     } catch { return false; }
   })() && ['server_error', 'timeout', 'network'].includes(classifyServerEndpointError(homeError).kind));
   const runtimeAuthClassification = readConnectedServiceRuntimeFailureFromDiagnostic(input.error);
-  const runtimeAuthUsageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(
-    runtimeAuthClassification,
-  );
   const runtimeAuthSource = refineRuntimeAuthClassificationSource(runtimeAuthClassification);
   const declaredSource = input.cause === 'session_error'
     ? readDeclaredRuntimeIssueSource(input.error)
@@ -695,8 +696,11 @@ export function classifyPrimarySessionRuntimeIssue(
     ? refineProviderFailureSource(input, input.fallbackSource ?? causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
   const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
-  const usageLimit = runtimeAuthUsageLimit ?? (source === 'usage_limit'
-    ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt)
+  const declaredUsageLimit = source === 'usage_limit'
+    ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
+    : null;
+  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit) ?? (source === 'usage_limit'
+    ? declaredUsageLimit ?? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt)
     : null);
   const temporaryThrottle = source === 'agent_status_error'
     ? buildTemporaryThrottleDetails(input.error)

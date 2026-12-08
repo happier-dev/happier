@@ -550,6 +550,41 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     });
   });
 
+  it('keeps the failed turn’s measured quota window alongside its runtime auth classification', () => {
+    const resetAtMs = 20_000;
+    const measuredWindow = { meterId: 'five_hour', remainingPct: 0, resetAtMs };
+    const issue = classifyPrimarySessionRuntimeIssue({
+      provider: 'claude',
+      cause: 'status_error',
+      occurredAt: 1_000,
+      error: {
+        details: {
+          usageLimit: {
+            v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+            limitCategory: 'usage_limit', providerLimitId: 'five_hour',
+            utilization: 100, effectiveMeterId: 'five_hour', effectiveRemainingPct: 0,
+            allWindows: [measuredWindow],
+          },
+          runtimeAuthClassification: {
+            kind: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+            profileId: null, groupId: null, resetsAtMs: resetAtMs, retryAfterMs: null,
+            limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour',
+            planType: null, rateLimits: null, source: 'structured_provider_error',
+          },
+        },
+      },
+    });
+
+    expect(issue).toMatchObject({
+      source: 'usage_limit',
+      usageLimit: {
+        resetAtMs, utilization: 100, effectiveMeterId: 'five_hour', effectiveRemainingPct: 0,
+        allWindows: [measuredWindow],
+      },
+    });
+    expect(issue.usageLimit?.connectedService).toBeUndefined();
+  });
+
   it('sanitizes runtime auth classification metadata before surfacing session-visible usage-limit details', () => {
     const error = new Error('provider limit reached') as Error & {
       runtimeAuthClassification: {
