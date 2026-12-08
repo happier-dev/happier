@@ -285,6 +285,24 @@ it('lets a phone choose a view without arranging, and keeps arranging on a wide 
   expect(wide.findAllByType(WidgetAreaLayoutBar)[0]?.props.onCreate).toBeTypeOf('function');
 });
 
+it('reads the selected Plans period when the same Home becomes available after mount', async () => {
+  const period = { startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 8, 15, 52) };
+  await renderUsagePage('plans', accounting, async () => {
+    publishAppliedActiveServerRuntimeAvailability(false);
+  }, undefined, undefined, undefined, {
+    period,
+    timeZoneOffsetMinutes: 0,
+    read: async () => Response.json({ requests: [], results: [] }),
+  });
+  await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
+
+  await waitForHomeGovernance(() => expect(home?.requests.filter(request => request.path === '/v2/usage/query'))
+    .toContainEqual(expect.objectContaining({
+      accountId: 'account-a',
+      body: expect.objectContaining({ dateRange: period }),
+    })));
+});
+
 // USAGE-VISUAL-80B P1: a read where nothing arrived folds the card bodies into one Error state with Retry, instead of
 // every card saying "Not read"; the cards stay mounted and reading behind it so Retry recovers them in place.
 it('folds every card into one Error state with Retry when nothing of the page was read', async () => {

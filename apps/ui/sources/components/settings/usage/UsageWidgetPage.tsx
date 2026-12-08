@@ -38,8 +38,7 @@ import {
   type WidgetAreaLayoutLabels,
 } from '@/components/widgets/area/WidgetAreaLayoutBar';
 import { useCorePageWidgetAreaLayoutBar } from '@/components/widgets/area/useCorePageWidgetAreaLayoutBar';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
@@ -134,10 +133,7 @@ export function UsageWidgetPage(
   const scrollRef = React.useRef<ScrollView | null>(null);
   const [scrollTracker] = React.useState(() => createScrollViewNearViewportTracker(scrollRef, false, { initialViewportHeight: 0 }));
   const viewer = useActiveServerAccountScope();
-  const authority = React.useMemo(
-    () => captureActiveServerAccountScopeLifetime(),
-    [viewer?.serverId, viewer?.accountId],
-  );
+  const authority = useActiveServerAccountScopeLifetime();
   const page = useUsageWidgetPageContext({
     authority,
     initialFilters: props.initialFilters,
@@ -227,7 +223,7 @@ type UsagePageDocumentProps = Readonly<{
     page: UsageWidgetPageContextState;
     names: Readonly<Record<UsageWidgetPresetId, string>>;
     sessionId?: string;
-    authority: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
+    authority: ReturnType<typeof useActiveServerAccountScopeLifetime>;
 }>;
 
 function UsagePageDocument(props: UsagePageDocumentProps) {
