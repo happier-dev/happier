@@ -21,6 +21,8 @@ type SyncResult = DeploymentTargetVariablesSyncResultV1;
 type VariablesContext = CloudflareAccountIo & Readonly<{
   services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
 }>;
+const CLOUDFLARE_WORKER_SECRET_CONCURRENCY = 6;
+
 function refuse(code: string): never { throw new PluginError({ code }); }
 
 function scope(product: Product, input: Read) {
@@ -112,38 +114,12 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
     opaqueKeys: observed.bindingNames,
     unsupportedSetKeys: new Set(input.set.filter(binding => binding.phase !== 'runtime').map(binding => binding.name)),
   } : {});
-  let workerOutcomeUnknown = false;
-  async function write(key: string, value: string | null, secret = false): Promise<boolean> {
-    // A full Worker binding replacement cannot follow an unacknowledged replacement:
-    // its inherited-name snapshot may omit a key that the first write actually created.
-    if (workerOutcomeUnknown) { planned.fail(key, 'deployment_content_unavailable'); return false; }
-    let payload: unknown;
-    let contentType = 'application/json';
-    let path = observed.root;
-    let method: 'PATCH' | 'PUT' | 'DELETE' = 'PATCH';
-    if (product === 'pages') {
-      payload = { deployment_configs: { [observed.arm!]: { env_vars: {
-        [key]: value === null ? null : { type: secret ? 'secret_text' : 'plain_text', value },
-      }, ...(observed.wranglerConfigHash === undefined ? {} : { wrangler_config_hash: observed.wranglerConfigHash }) } } };
-    } else if (value === null && observed.variables.get(key)?.secret) {
-      path = observed.root.replace(/\/settings$/u, `/secrets/${encodeURIComponent(key)}`);
-      method = 'DELETE';
-    } else if (secret && value !== null) {
-      path = observed.root.replace(/\/settings$/u, '/secrets');
-      method = 'PUT';
-      payload = { name: key, text: value, type: 'secret_text' };
-    } else {
-      // Inherit every untouched binding, including secret/opaque bindings whose GET shape
-      // cannot safely be re-submitted. Only this explicitly reviewed key is replaced/removed.
-      const bindings: { name: string; type: string; text?: string }[] = [...observed.bindingNames]
-        .filter(name => name !== key).map(name => ({ name, type: 'inherit' }));
-      if (value !== null) bindings.push({ name: key, type: 'plain_text', text: value });
-      const form = new FormData();
-      form.set('settings', JSON.stringify({ bindings, ...(observed.annotations ? { annotations: observed.annotations } : {}) }));
-      const encoded = new Response(form);
-      contentType = encoded.headers.get('content-type')!;
-      payload = new Uint8Array(await encoded.arrayBuffer());
-    }
+  async function sendWrite(
+    path: string,
+    method: 'PATCH' | 'PUT' | 'DELETE',
+    payload?: unknown,
+    contentType = 'application/json',
+  ): Promise<{ ok: true } | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' }> {
     const reply = await request(pagesIo(context), input.providerIdentity.providerAccountId, path, 'send', ['write', method], payload, contentType)
       .catch((error: unknown) => {
         // A dispatched write outcome must not discard earlier successful ownership.
@@ -156,12 +132,9 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
       });
     if ('code' in reply) {
       const code = reply.code === 'provider_response_invalid' || reply.code === 'outcome_unknown' ? reply.code : 'provider_request_failed';
-      if (product === 'workers' && code === 'outcome_unknown') workerOutcomeUnknown = true;
-      planned.fail(key, code); return false;
+      return { ok: false, code };
     }
-    if (value === null) observed.bindingNames.delete(key);
-    else observed.bindingNames.add(key);
-    return true;
+    return { ok: true };
   }
   const failures = planned.result().failures;
   const materializeFailureStart = failures.length;
@@ -172,14 +145,136 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
       .sort((left, right) => (setOrder.get(left.key) ?? 0) - (setOrder.get(right.key) ?? 0));
     failures.splice(materializeFailureStart, sorted.length, ...sorted);
   }
+  const setEntries: Array<{ key: string; value: string; secret: boolean }> = [];
   for (let i = 0; i < planned.set.length; i++) {
     const binding = planned.set[i]!;
     const entry = materialized[i];
-    if (!entry || !await write(binding.name, entry.value, entry.secret)) continue;
-    planned.acknowledgeSet({ key: binding.name, providerId: binding.name, secret: entry.secret });
+    if (entry) setEntries.push({ key: binding.name, value: entry.value, secret: entry.secret });
   }
-  for (const { key } of planned.remove) {
-    if (await write(key, null)) planned.acknowledgeRemove(key);
+  const removeKeys = planned.remove.map(row => row.key);
+
+  if (product === 'pages') {
+    if (setEntries.length > 0 || removeKeys.length > 0) {
+      const envVars: Record<string, { type: 'plain_text' | 'secret_text'; value: string } | null> = {};
+      for (const entry of setEntries) {
+        envVars[entry.key] = { type: entry.secret ? 'secret_text' : 'plain_text', value: entry.value };
+      }
+      for (const key of removeKeys) {
+        envVars[key] = null;
+      }
+      const payload = {
+        deployment_configs: {
+          [observed.arm!]: {
+            env_vars: envVars,
+            ...(observed.wranglerConfigHash === undefined ? {} : { wrangler_config_hash: observed.wranglerConfigHash }),
+          },
+        },
+      };
+      const outcome = await sendWrite(observed.root, 'PATCH', payload);
+      if (outcome.ok) {
+        for (const entry of setEntries) {
+          planned.acknowledgeSet({ key: entry.key, providerId: entry.key, secret: entry.secret });
+        }
+        for (const key of removeKeys) {
+          planned.acknowledgeRemove(key);
+        }
+      } else {
+        for (const entry of setEntries) planned.fail(entry.key, outcome.code);
+        for (const key of removeKeys) planned.fail(key, outcome.code);
+      }
+    }
+  } else {
+    // Workers: batch all plain_text sets and removals into a single /settings PATCH,
+    // inheriting every untouched binding (including secret/opaque bindings whose GET
+    // shape cannot safely be re-submitted).
+    const plainSets = setEntries.filter(entry => !entry.secret);
+    const secretSets = setEntries.filter(entry => entry.secret);
+    const plainRemoves = removeKeys.filter(key => !observed.variables.get(key)?.secret);
+    const secretRemoves = removeKeys.filter(key => observed.variables.get(key)?.secret);
+
+    if (plainSets.length > 0 || plainRemoves.length > 0) {
+      const touched = new Set<string>([...plainSets.map(entry => entry.key), ...plainRemoves]);
+      const bindings: { name: string; type: string; text?: string }[] = [...observed.bindingNames]
+        .filter(name => !touched.has(name)).map(name => ({ name, type: 'inherit' }));
+      for (const entry of plainSets) {
+        bindings.push({ name: entry.key, type: 'plain_text', text: entry.value });
+      }
+      const form = new FormData();
+      form.set('settings', JSON.stringify({ bindings, ...(observed.annotations ? { annotations: observed.annotations } : {}) }));
+      const encoded = new Response(form);
+      const contentType = encoded.headers.get('content-type')!;
+      const payload = new Uint8Array(await encoded.arrayBuffer());
+      const outcome = await sendWrite(observed.root, 'PATCH', payload, contentType);
+      if (outcome.ok) {
+        for (const entry of plainSets) {
+          observed.bindingNames.add(entry.key);
+          planned.acknowledgeSet({ key: entry.key, providerId: entry.key, secret: false });
+        }
+        for (const key of plainRemoves) {
+          observed.bindingNames.delete(key);
+          planned.acknowledgeRemove(key);
+        }
+      } else {
+        for (const entry of plainSets) planned.fail(entry.key, outcome.code);
+        for (const key of plainRemoves) planned.fail(key, outcome.code);
+      }
+    }
+
+    // Secret PUT/DELETE endpoints each mutate one independent secret; run with bounded concurrency
+    // after the /settings PATCH so newly created secrets cannot be dropped by an inherited snapshot.
+    const secretOps: Array<
+      | { kind: 'put'; key: string; value: string }
+      | { kind: 'delete'; key: string }
+    > = [
+      ...secretSets.map(entry => ({ kind: 'put' as const, key: entry.key, value: entry.value })),
+      ...secretRemoves.map(key => ({ kind: 'delete' as const, key })),
+    ];
+    if (secretOps.length > 0) {
+      const outcomes = new Array<
+        | { ok: true }
+        | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' }
+        | undefined
+      >(secretOps.length);
+      let nextIndex = 0;
+      let fatalError: { cause: unknown } | undefined;
+      async function secretWorker(): Promise<void> {
+        while (!fatalError && nextIndex < secretOps.length) {
+          const index = nextIndex++;
+          const op = secretOps[index]!;
+          try {
+            if (op.kind === 'put') {
+              const path = observed.root.replace(/\/settings$/u, '/secrets');
+              outcomes[index] = await sendWrite(path, 'PUT', { name: op.key, text: op.value, type: 'secret_text' });
+            } else {
+              const path = observed.root.replace(/\/settings$/u, `/secrets/${encodeURIComponent(op.key)}`);
+              outcomes[index] = await sendWrite(path, 'DELETE');
+            }
+          } catch (cause) {
+            fatalError ??= { cause };
+            return;
+          }
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(CLOUDFLARE_WORKER_SECRET_CONCURRENCY, secretOps.length) }, secretWorker),
+      );
+      if (fatalError) throw fatalError.cause;
+      for (let i = 0; i < secretOps.length; i++) {
+        const op = secretOps[i]!;
+        const outcome = outcomes[i]!;
+        if (outcome.ok) {
+          if (op.kind === 'put') {
+            observed.bindingNames.add(op.key);
+            planned.acknowledgeSet({ key: op.key, providerId: op.key, secret: true });
+          } else {
+            observed.bindingNames.delete(op.key);
+            planned.acknowledgeRemove(op.key);
+          }
+        } else {
+          planned.fail(op.key, outcome.code);
+        }
+      }
+    }
   }
   const result = planned.result();
   return destination ? { ...result, telemetryDestination: await syncWorkerTelemetryDestination(input, destination, context) } : result;

@@ -59,9 +59,11 @@ export async function publishGithubDeploymentReviewNoticesV1(input: Readonly<{
     ...input.current.filter(value => { const prior = previous.get(itemId(value)); return !prior || !sameFacts(prior, value); }).map(value => ({ value, resolved: false })),
     ...input.previous.filter(value => !currentIds.has(itemId(value))).map(value => ({ value, resolved: true })),
   ];
-  for (const { value, resolved } of changes) {
-    context.signal.throwIfAborted();
-    if (!(await input.isCurrent())) return { kind: 'unavailable', code: 'github_deployment_monitor_placement_stale' };
+  if (changes.length === 0) return { kind: 'published' };
+  context.signal.throwIfAborted();
+  if (!(await input.isCurrent())) return { kind: 'unavailable', code: 'github_deployment_monitor_placement_stale' };
+  context.signal.throwIfAborted();
+  await Promise.all(changes.map(async ({ value, resolved }) => {
     context.signal.throwIfAborted();
     const id = itemId(value);
     const requestId = createHash('sha256').update(JSON.stringify([input.observationId, id, value.environmentName, value.eligible, value.waitUntilMs ?? null, value.reviewers ?? null, resolved])).digest('hex');
@@ -75,6 +77,6 @@ export async function publishGithubDeploymentReviewNoticesV1(input: Readonly<{
       page: { pageId: GITHUB_DEPLOYMENT_REVIEW_PAGE_ID, subPath: encodeGithubDeploymentReviewLocationV1(value)! },
       resolved,
     }, { signal: context.signal });
-  }
+  }));
   return { kind: 'published' };
 }

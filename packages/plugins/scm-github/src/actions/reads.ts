@@ -122,10 +122,13 @@ export async function readGithubCiPage<T>(client: GithubApiClientV1, baseUrl: UR
 }
 
 export async function readSelectedGithubJob(client: GithubApiClientV1, input: Readonly<{ repository: ScmHostingRepositoryIdentityV1; runId: string; attempt?: string; jobId: string }>, admittedRun?: Readonly<Record<string, unknown>>): Promise<ForgeCiJobV1> {
-  const run = admittedRun ?? await readExactGithubRun(client, input.repository, input.runId, input.attempt);
+  const jobUrl = githubCiRepositoryUrl(input.repository, 'actions', 'jobs', readGithubPositiveDecimal(input.jobId, 'job ID'));
+  const [run, result] = await Promise.all([
+    admittedRun !== undefined ? Promise.resolve(admittedRun) : readExactGithubRun(client, input.repository, input.runId, input.attempt),
+    requestGithubCiJson(client, jobUrl),
+  ]);
   const attempt = readGithubPositiveDecimal(run.run_attempt, 'attempt');
   const selection = githubRunSelection(input.repository, input.runId, attempt);
-  const result = await requestGithubCiJson(client, githubCiRepositoryUrl(input.repository, 'actions', 'jobs', readGithubPositiveDecimal(input.jobId, 'job ID')));
   if (result.kind !== 'value') throw new RangeError('Unexpected conditional job read');
   const job = mapGithubJob(result.value, input.repository, selection, undefined, result.response.requestId);
   if (job.ref.jobId !== input.jobId) throw new RangeError('GitHub job identity mismatch');

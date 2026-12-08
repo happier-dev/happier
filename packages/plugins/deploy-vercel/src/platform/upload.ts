@@ -1,7 +1,7 @@
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, readlink } from 'node:fs/promises';
+import { lstat, open, readdir, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema,
   PluginError, type DeploymentTargetUploadDeployInputV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -14,6 +14,9 @@ type UploadInput = VercelRoleInput<DeploymentTargetUploadDeployInputV1>;
 // Vercel's official /v2/files client uses this concurrency window.
 // https://github.com/vercel/vercel/blob/84878e532142f0ac584953695658b324eb9e5b80/packages/client/src/upload.ts#L125
 const VERCEL_FILE_UPLOAD_CONCURRENCY = 50;
+const VERCEL_FILE_READ_CONCURRENCY = 16;
+const VERCEL_DIR_READ_CONCURRENCY = 16;
+const utf8Encoder = new TextEncoder();
 
 /**
  * Vercel REST v2/files + v13/deployments, characterized 2026-10-31.
@@ -48,38 +51,119 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
       { phase: `deployment.vercel.${failed.phase}`, causeKind: 'native_failure', error: failed });
   }
 
-  async function visit(directory: string, prefix: string): Promise<void> {
-    assertUploadActive();
-    for (const name of await readdir(directory)) {
-      assertUploadActive();
-      // Platform variables use provider env sync. Committed local credentials
-      // must not become remote source; retain ordinary app/build configuration.
-      if (name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel') continue;
-      const absolute = join(directory, name);
-      const file = prefix ? `${prefix}/${name}` : name;
-      const stat = await lstat(absolute);
-      if (stat.isDirectory()) { await visit(absolute, file); continue; }
-      if (!stat.isFile() && !stat.isSymbolicLink()) throw new PluginError({ code: 'deployment_content_unavailable' });
-      // Do not dereference symlinks: the source owner already admitted their
-      // targets, and Vercel's file mode recreates the same link remotely.
-      const bytes = stat.isSymbolicLink() ? new TextEncoder().encode(await readlink(absolute))
-        : new Uint8Array(await readFile(absolute, { signal: context.signal }));
-      assertUploadActive();
-      const sha = createHash('sha1').update(bytes).digest('hex');
-      if (!submittedDigests.has(sha)) {
-        submittedDigests.add(sha);
-        const upload: Promise<void> = submitFile(bytes, sha)
-          .catch(cause => { uploadFailure ??= { cause }; })
-          .finally(() => { pendingUploads.delete(upload); });
-        pendingUploads.add(upload);
-        // Walk only as far as the window can consume. Each occupied slot holds one request body.
-        if (pendingUploads.size === VERCEL_FILE_UPLOAD_CONCURRENCY) await Promise.race(pendingUploads);
+  const entries: Array<{ absolute: string; file: string; isSymbolicLink: boolean; mode?: number }> = [];
+
+  async function collectAll(rootPath: string): Promise<void> {
+    const queue: Array<{ absolute: string; prefix: string }> = [{ absolute: rootPath, prefix: '' }];
+    let active = 0;
+    let collectFailure: { cause: unknown } | undefined;
+    const waiters: Array<() => void> = [];
+    const wakeAll = () => { while (waiters.length > 0) waiters.pop()!(); };
+
+    async function dirWorker(): Promise<void> {
+      while (!collectFailure && !uploadFailure && !context.signal.aborted) {
+        const next = queue.shift();
+        if (!next) {
+          if (active === 0) return;
+          await new Promise<void>(resolve => { waiters.push(resolve); });
+          continue;
+        }
+        active += 1;
+        try {
+          assertUploadActive();
+          const dirents = await readdir(next.absolute, { withFileTypes: true });
+          for (const dirent of dirents) {
+            assertUploadActive();
+            const name = dirent.name;
+            // Platform variables use provider env sync. Committed local credentials
+            // must not become remote source; retain ordinary app/build configuration.
+            if (name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel') continue;
+            const absolute = join(next.absolute, name);
+            const file = next.prefix ? `${next.prefix}/${name}` : name;
+            if (dirent.isDirectory()) { queue.push({ absolute, prefix: file }); continue; }
+            if (dirent.isFile()) { entries.push({ absolute, file, isSymbolicLink: false }); continue; }
+            if (dirent.isSymbolicLink()) { entries.push({ absolute, file, isSymbolicLink: true }); continue; }
+            const stat = await lstat(absolute);
+            if (stat.isDirectory()) { queue.push({ absolute, prefix: file }); continue; }
+            if (!stat.isFile() && !stat.isSymbolicLink()) throw new PluginError({ code: 'deployment_content_unavailable' });
+            entries.push({ absolute, file, isSymbolicLink: stat.isSymbolicLink(), mode: stat.mode });
+          }
+        } catch (cause) {
+          collectFailure ??= { cause };
+        } finally {
+          active -= 1;
+          wakeAll();
+        }
       }
-      files.push({ file, sha, size: bytes.byteLength, mode: stat.mode });
+    }
+
+    await Promise.all(Array.from({ length: VERCEL_DIR_READ_CONCURRENCY }, dirWorker));
+    if (collectFailure) throw collectFailure.cause;
+    assertUploadActive();
+    // Preserve deterministic file ordering for upload hashing and manifests regardless of traversal order.
+    entries.sort((left, right) => (left.file < right.file ? -1 : left.file > right.file ? 1 : 0));
+  }
+
+  async function waitForUploadSlot(): Promise<void> {
+    while (pendingUploads.size >= VERCEL_FILE_UPLOAD_CONCURRENCY) {
+      assertUploadActive();
+      await Promise.race(pendingUploads);
     }
   }
+
   try {
-    await visit(source.rootPath, '');
+    await collectAll(source.rootPath);
+    const orderedFiles = new Array<VercelUploadedFile>(entries.length);
+    let nextIndex = 0;
+    let readerFailure: { cause: unknown } | undefined;
+    async function readerWorker(): Promise<void> {
+      while (!readerFailure && !uploadFailure && !context.signal.aborted && nextIndex < entries.length) {
+        const index = nextIndex++;
+        const entry = entries[index]!;
+        try {
+          await waitForUploadSlot();
+          assertUploadActive();
+          let bytes: Uint8Array;
+          let mode: number;
+          if (entry.isSymbolicLink) {
+            // Do not dereference symlinks: the source owner already admitted their
+            // targets, and Vercel's file mode recreates the same link remotely.
+            bytes = utf8Encoder.encode(await readlink(entry.absolute));
+            mode = entry.mode ?? 0o120777;
+          } else {
+            const handle = await open(entry.absolute, 'r');
+            try {
+              const stat = await handle.stat();
+              if (!stat.isFile()) throw new PluginError({ code: 'deployment_content_unavailable' });
+              bytes = new Uint8Array(await handle.readFile({ signal: context.signal }));
+              mode = stat.mode;
+            } finally {
+              await handle.close();
+            }
+          }
+          assertUploadActive();
+          const sha = createHash('sha1').update(bytes).digest('hex');
+          if (!submittedDigests.has(sha)) {
+            await waitForUploadSlot();
+            assertUploadActive();
+            if (!submittedDigests.has(sha)) {
+              submittedDigests.add(sha);
+              const upload: Promise<void> = submitFile(bytes, sha)
+                .catch(cause => { uploadFailure ??= { cause }; })
+                .finally(() => { pendingUploads.delete(upload); });
+              pendingUploads.add(upload);
+            }
+          }
+          orderedFiles[index] = { file: entry.file, sha, size: bytes.byteLength, mode };
+        } catch (cause) {
+          readerFailure ??= { cause };
+          return;
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(VERCEL_FILE_READ_CONCURRENCY, entries.length) }, readerWorker));
+    if (readerFailure) throw readerFailure.cause;
+    files.push(...orderedFiles);
   } finally {
     // Let admitted uploads finish before the invocation releases the materialized source.
     await Promise.all(pendingUploads);

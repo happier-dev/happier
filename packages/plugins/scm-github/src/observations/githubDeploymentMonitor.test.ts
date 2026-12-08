@@ -60,19 +60,11 @@ describe('readGithubDeploymentReviewCandidateV1', () => {
             },
           };
         }
-        const runMatch = /\/actions\/runs\/(\d+)$/u.exec(request.url);
-        if (runMatch) {
-          const runId = runMatch[1]!;
-          startedRuns.push(runId);
-          return runGates.get(runId)!.promise;
-        }
         const pendingMatch = /\/actions\/runs\/(\d+)\/pending_deployments$/u.exec(request.url);
         if (pendingMatch) {
           const runId = pendingMatch[1]!;
-          return {
-            status: 200,
-            body: [{ environment: { id: Number(runId) * 10, name: `env-${runId}` }, current_user_can_approve: true }],
-          };
+          startedRuns.push(runId);
+          return runGates.get(runId)!.promise;
         }
         return undefined;
       },
@@ -85,13 +77,13 @@ describe('readGithubDeploymentReviewCandidateV1', () => {
 
     await flush();
 
-    // All three independent run reads must be in flight before any settles.
+    // All three independent pending_deployments reads must be in flight before any settles (without redundant GET /runs/{id}).
     expect(startedRuns).toEqual(['81', '82', '83']);
 
     // Settle out of order: 83 succeeds first, 82 fails with 503, 81 succeeds last.
-    runGates.get('83')!.resolve({ status: 200, body: { id: 83, run_attempt: 1, repository: { id: 77 } } });
+    runGates.get('83')!.resolve({ status: 200, body: [{ environment: { id: 830, name: 'env-83' }, current_user_can_approve: true }] });
     runGates.get('82')!.resolve({ status: 503, body: { message: 'unavailable' } });
-    runGates.get('81')!.resolve({ status: 200, body: { id: 81, run_attempt: 1, repository: { id: 77 } } });
+    runGates.get('81')!.resolve({ status: 200, body: [{ environment: { id: 810, name: 'env-81' }, current_user_can_approve: true }] });
 
     const candidate = await candidatePromise;
     expect(candidate.kind).toBe('census');
@@ -130,9 +122,9 @@ describe('readGithubDeploymentReviewCandidateV1', () => {
             },
           };
         }
-        const runMatch = /\/actions\/runs\/(\d+)$/u.exec(request.url);
-        if (runMatch) {
-          const runId = runMatch[1]!;
+        const pendingMatch = /\/actions\/runs\/(\d+)\/pending_deployments$/u.exec(request.url);
+        if (pendingMatch) {
+          const runId = pendingMatch[1]!;
           startedRuns.push(runId);
           return runGates.get(runId)!.promise;
         }

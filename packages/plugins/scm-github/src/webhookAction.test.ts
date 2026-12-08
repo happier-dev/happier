@@ -222,7 +222,17 @@ describe('GitHub webhook Action', () => {
       });
       const secondExecute = vi.fn(async (actionId: string, actionInput: unknown) => {
         if (actionId === 'automation.event.sources.list') {
-          expect(actionInput).toEqual({ transport: { kind: 'durablePush' } });
+          expect(actionInput).toEqual({
+            transport: { kind: 'durablePush' },
+            source: {
+              eventRef: {
+                pluginId: 'happier.scm.forge.github',
+                localId: 'automation/repository-pushed-v1',
+              },
+              sourceContractVersion: 1,
+              sourceInstanceId: 'github:repository:77',
+            },
+          });
           return {
             kind: 'page' as const,
             revision: '8',
@@ -296,7 +306,17 @@ describe('GitHub webhook Action', () => {
       ) as GithubWebhookActionHandlerV1;
       const secondExecute = vi.fn(async (actionId: string, actionInput: unknown) => {
         if (actionId === 'automation.event.sources.list') {
-          expect(actionInput).toEqual({ transport: { kind: 'durablePush' } });
+          expect(actionInput).toEqual({
+            transport: { kind: 'durablePush' },
+            source: {
+              eventRef: {
+                pluginId: 'happier.scm.forge.github',
+                localId: 'automation/repository-pushed-v1',
+              },
+              sourceContractVersion: 1,
+              sourceInstanceId: 'github:repository:77',
+            },
+          });
           return {
             kind: 'page' as const,
             revision: '8',
@@ -358,9 +378,25 @@ describe('GitHub webhook Action', () => {
     });
     expect(execute).toHaveBeenNthCalledWith(1, 'automation.event.sources.list', {
       transport: { kind: 'durablePush' },
+      source: {
+        eventRef: {
+          pluginId: 'happier.scm.forge.github',
+          localId: 'automation/repository-pushed-v1',
+        },
+        sourceContractVersion: 1,
+        sourceInstanceId: 'github:repository:77',
+      },
     }, { signal: expect.any(AbortSignal) });
     expect(execute).toHaveBeenNthCalledWith(2, 'automation.event.sources.list', {
       transport: { kind: 'durablePush' },
+      source: {
+        eventRef: {
+          pluginId: 'happier.scm.forge.github',
+          localId: 'automation/repository-pushed-v1',
+        },
+        sourceContractVersion: 1,
+        sourceInstanceId: 'github:repository:77',
+      },
       cursor: 'page-2',
     }, { signal: expect.any(AbortSignal) });
     expect(execute).toHaveBeenNthCalledWith(3, 'automation.event.admit', {
@@ -416,6 +452,14 @@ describe('GitHub webhook Action', () => {
     });
     expect(execute).toHaveBeenNthCalledWith(1, 'automation.event.sources.list', {
       transport: { kind: 'durablePush' },
+      source: {
+        eventRef: {
+          pluginId: 'happier.scm.forge.github',
+          localId: 'automation/repository-pushed-v1',
+        },
+        sourceContractVersion: 1,
+        sourceInstanceId: 'github:repository:77',
+      },
     }, { signal: expect.any(AbortSignal) });
   });
 
@@ -432,6 +476,14 @@ describe('GitHub webhook Action', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith('automation.event.sources.list', {
       transport: { kind: 'durablePush' },
+      source: {
+        eventRef: {
+          pluginId: 'happier.scm.forge.github',
+          localId: 'automation/repository-pushed-v1',
+        },
+        sourceContractVersion: 1,
+        sourceInstanceId: 'github:repository:77',
+      },
     }, { signal: expect.any(AbortSignal) });
   });
 
@@ -506,10 +558,18 @@ describe('GitHub webhook Action', () => {
       disposition: 'accepted',
     });
 
+    const expectedSource = {
+      eventRef: {
+        pluginId: 'happier.scm.forge.github',
+        localId: 'automation/repository-pushed-v1',
+      },
+      sourceContractVersion: 1,
+      sourceInstanceId: 'github:repository:77',
+    };
     expect(sourceListInputs).toEqual(definitions.map((_, index) => (
       index === 0
-        ? { transport: { kind: 'durablePush' } }
-        : { transport: { kind: 'durablePush' }, cursor: `page-${index}` }
+        ? { transport: { kind: 'durablePush' }, source: expectedSource }
+        : { transport: { kind: 'durablePush' }, source: expectedSource, cursor: `page-${index}` }
     )));
     const admissions = execute.mock.calls.filter(([actionId]) => actionId === 'automation.event.admit');
     expect(admissions).toHaveLength(1);

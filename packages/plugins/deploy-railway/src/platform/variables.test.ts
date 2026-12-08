@@ -256,3 +256,49 @@ it('materializes planned.set secrets concurrently while preserving deterministic
     expect(Object.keys((h.requests[1].variables as { input: { variables: Record<string, string> } }).input.variables)).toEqual(['SECRET_A', 'SECRET_B']);
   } finally { await kit.dispose(); }
 });
+
+it('runs upsertServiceVariables and environmentPatchCommit concurrently in 1 wave when both edits and removals are present (DN6)', async () => {
+  let mutationInFlight = 0;
+  let peakMutations = 0;
+  let releaseUpsert!: () => void;
+  const upsertGate = new Promise<void>(resolve => { releaseUpsert = resolve; });
+  let reads = 0;
+
+  const http = createPluginHttpFixture({
+    async request(request) {
+      const parsed = JSON.parse(new TextDecoder().decode(request.body)) as { query: string };
+      if (!parsed.query.includes('mutation')) {
+        reads += 1;
+        return reads === 1
+          ? response(page([variable('REMOVE_ME', 'remove-id')]))
+          : response(page([variable('ADD_ME', 'add-id', { updatedAt: newRevision })]));
+      }
+      mutationInFlight += 1;
+      peakMutations = Math.max(peakMutations, mutationInFlight);
+      try {
+        if (parsed.query.includes('variableCollectionUpsert')) {
+          await Promise.race([upsertGate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+          return response({ variableCollectionUpsert: true });
+        }
+        releaseUpsert();
+        return response({ environmentPatchCommit: 'patch-ack' });
+      } finally {
+        mutationInFlight -= 1;
+      }
+    },
+  });
+  const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http } });
+  try {
+    const result = await kit.invokeAction('variables-sync', {
+      ...syncInput,
+      owned: [ownership('REMOVE_ME', 'remove-id')],
+      set: [binding('ADD_ME')],
+      remove: ['REMOVE_ME'],
+    });
+    expect(peakMutations).toBe(2);
+    expect(result).toMatchObject({
+      failures: [],
+      owned: [{ ...ownership('ADD_ME', 'add-id', newRevision), desiredRevision: 2 }],
+    });
+  } finally { await kit.dispose(); }
+});

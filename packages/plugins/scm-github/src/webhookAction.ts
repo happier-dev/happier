@@ -139,8 +139,11 @@ function isCheckpointSafeAdmissionResult(
     && result.results.every((item) => item.checkpointSafe === true);
 }
 
+type GithubAutomationWebhookSourceFilterV1 = PluginActionInputById['automation.event.sources.list']['source'];
+
 async function readCurrentAutomationSources(
   context: PluginInvocationContext,
+  source?: GithubAutomationWebhookSourceFilterV1,
 ): Promise<GithubAutomationWebhookSourceScanV1> {
   const definitions: GithubAutomationWebhookSourceDefinitionV1[] = [];
   const seenCursors = new Set<string>();
@@ -151,6 +154,7 @@ async function readCurrentAutomationSources(
     context.signal.throwIfAborted();
     const result = await context.services.actions.execute('automation.event.sources.list', {
       transport: { kind: 'durablePush' },
+      ...(source === undefined ? {} : { source }),
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: context.signal });
     context.signal.throwIfAborted();
@@ -270,35 +274,42 @@ async function admitAutomationWebhookEvent(params: Readonly<{
   normalized: NonNullable<ReturnType<typeof normalizeGithubWebhookDelivery>['automationEvent']>;
   context: PluginInvocationContext;
   currentSources: GithubAutomationWebhookSourceScanV1;
+  includeCatalogReports?: boolean;
 }>): Promise<PluginWebhookActionResult> {
   const currentSources = params.currentSources;
   const providerDefinitions = currentSources.definitions.filter((definition) => (
     isGithubAutomationDefinitionForSource(definition, params.normalized.sourceInstanceId, params.input.endpoint.webhookEndpointId)
   ));
-  const catalogReports = catalogStatusReports({
-    definitions: providerDefinitions,
-    revision: currentSources.revision,
-  });
+  const catalogReports = params.includeCatalogReports === false
+    ? []
+    : catalogStatusReports({
+        definitions: providerDefinitions,
+        revision: currentSources.revision,
+      });
   const definitions = providerDefinitions.filter((definition) => (
     definition.eventRef.localId === params.normalized.eventRef.localId
   ));
   if (definitions.length === 0) {
-    await reportAutomationWebhookStatus({ context: params.context, reports: catalogReports });
+    if (catalogReports.length > 0) {
+      await reportAutomationWebhookStatus({ context: params.context, reports: catalogReports });
+    }
     return { kind: 'settled', disposition: 'ignored' };
   }
   const reportHealth = async (
     results: PluginActionResultById['automation.event.admit']['results'] | null,
   ): Promise<void> => {
+    const reports = [
+      ...catalogReports,
+      ...sourceStatusReports({
+        definitions,
+        observedAtMs: params.input.delivery.receivedAtMs,
+        results,
+      }),
+    ];
+    if (reports.length === 0) return;
     await reportAutomationWebhookStatus({
       context: params.context,
-      reports: [
-        ...catalogReports,
-        ...sourceStatusReports({
-          definitions,
-          observedAtMs: params.input.delivery.receivedAtMs,
-          results,
-        }),
-      ],
+      reports,
     });
   };
 
@@ -455,12 +466,46 @@ async function handleGithubWebhookActionV1(
     return { kind: 'settled', disposition: 'ignored' };
   }
   try {
-    const currentSources = await readCurrentAutomationSources(context);
+    const singleEvent = normalized.automationEvents.length === 1 ? normalized.automationEvents[0] : undefined;
+    const sourceFilter: GithubAutomationWebhookSourceFilterV1 = singleEvent === undefined
+      ? undefined
+      : {
+          eventRef: {
+            pluginId: singleEvent.eventRef.pluginId,
+            localId: singleEvent.eventRef.localId,
+          },
+          sourceContractVersion: GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
+          sourceInstanceId: singleEvent.sourceInstanceId,
+        };
+    const currentSources = await readCurrentAutomationSources(context, sourceFilter);
+    const multipleEvents = normalized.automationEvents.length > 1;
+    const matchedProviderDefinitions = multipleEvents
+      ? (() => {
+          const sourceInstanceIds = new Set(normalized.automationEvents.map((event) => event.sourceInstanceId));
+          return currentSources.definitions.filter((definition) => (
+            [...sourceInstanceIds].some((sourceInstanceId) => (
+              isGithubAutomationDefinitionForSource(definition, sourceInstanceId, input.endpoint.webhookEndpointId)
+            ))
+          ));
+        })()
+      : [];
+    const deliveryCatalogReports = multipleEvents
+      ? catalogStatusReports({ definitions: matchedProviderDefinitions, revision: currentSources.revision })
+      : [];
     const results = await Promise.all(
       normalized.automationEvents.map((event) =>
-        admitAutomationWebhookEvent({ input, normalized: event, context, currentSources }),
+        admitAutomationWebhookEvent({
+          input,
+          normalized: event,
+          context,
+          currentSources,
+          includeCatalogReports: !multipleEvents,
+        }),
       ),
     );
+    if (deliveryCatalogReports.length > 0) {
+      await reportAutomationWebhookStatus({ context, reports: deliveryCatalogReports });
+    }
     const unsettled = results.find((result) => result.kind !== 'settled');
     if (unsettled !== undefined) return unsettled;
     const disposition: 'ignored' | 'accepted' = results.some(

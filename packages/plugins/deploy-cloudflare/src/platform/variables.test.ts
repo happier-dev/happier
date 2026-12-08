@@ -3,6 +3,7 @@ import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-proto
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
+import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import * as entry from '../index.js';
 import { activateAccount } from '../accountRuntime.js';
 import { pagesDeploymentConfigExample, workerSettingsExample, workerPreviewEnvExample } from './variables.fixtures.js';
@@ -109,7 +110,7 @@ it('returns a missing native Preview without reading production settings', async
   } finally { await kit.dispose(); }
 });
 
-it.each([
+it.each<{ action: string; providerEnvironment: ProtocolJsonValue; key: string; result: unknown }>([
   { action: 'pages-variables-read', providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, key: 'foo',
     result: { id: 'project-exact', name: 'my-project', deployment_configs: { production: pagesDeploymentConfigExample } } },
   { action: 'workers-variables-read', providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
@@ -149,7 +150,7 @@ it.each(['daemon-root', 'portable-account'] as const)('lists only masked Pages m
     expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
       ['GET', `/client/v4/accounts/${common.providerIdentity.providerAccountId}/pages/projects/my-project`],
     ]);
-    expect(entry.manifest.contributes.deploymentTargets.find(target => target.id === 'pages'))
+    expect(entry.manifest.contributes.deploymentTargets?.find(target => target.id === 'pages'))
       .toMatchObject({ actions: { variables: { read: 'pages-variables-read', sync: 'pages-variables-sync' } } });
   } finally { await kit.dispose(); }
 });
@@ -167,7 +168,7 @@ it.each(['production', 'preview'] as const)('patches only owned keys in the sele
       expect(Object.keys(patch.deployment_configs)).toEqual([arm]);
       expect(patch.deployment_configs[arm].wrangler_config_hash).toBe(configs[arm].wrangler_config_hash);
       const values = patch.deployment_configs[arm].env_vars;
-      expect(Object.keys(values)).toHaveLength(1);
+      expect(Object.keys(values)).toEqual(['NEW', 'OLD']);
       for (const [key, value] of Object.entries(values)) {
         if (value === null) Reflect.deleteProperty(configs[arm].env_vars, key);
         else Object.assign(configs[arm].env_vars, { [key]: value });
@@ -185,7 +186,7 @@ it.each(['production', 'preview'] as const)('patches only owned keys in the sele
     const other = arm === 'production' ? 'preview' : 'production';
     expect(configs[other].env_vars).toHaveProperty('OLD');
     expect(JSON.stringify(result)).not.toContain('private');
-    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH', 'PATCH']);
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
   } finally { await kit.dispose(); }
 });
 
@@ -231,7 +232,7 @@ it('does not send a secret write when Saved Secret custody is unavailable', asyn
   } finally { await kit.dispose(); }
 });
 
-it.each([401, 403, 404])('retains successful key ownership after a later provider %s refusal', async status => {
+it.each([401, 403, 404])('retains prior key ownership after a batched provider %s refusal', async status => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
@@ -239,14 +240,14 @@ it.each([401, 403, 404])('retains successful key ownership after a later provide
       const patch = JSON.parse(new TextDecoder().decode(request.body));
       if ('BAD' in patch.deployment_configs.production.env_vars) return response({}, status);
     }
-    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: {} } } });
+    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: { EXISTING: { type: 'plain_text', value: 'kept' } } } } });
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
-    await expect(kit.invokeAction('pages-variables-sync', { ...sync, set: [binding('GOOD', 'plain'), binding('BAD', 'plain')] }))
-      .resolves.toMatchObject({ owned: [{ key: 'GOOD', providerId: 'GOOD', desiredRevision: 2 }],
-        failures: [{ key: 'BAD', code: 'provider_request_failed' }] });
-    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH', 'PATCH']);
+    await expect(kit.invokeAction('pages-variables-sync', { ...sync, owned: [owned('EXISTING')], set: [binding('GOOD', 'plain'), binding('BAD', 'plain')] }))
+      .resolves.toMatchObject({ owned: [owned('EXISTING')],
+        failures: [{ key: 'GOOD', code: 'provider_request_failed' }, { key: 'BAD', code: 'provider_request_failed' }] });
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
   } finally { await kit.dispose(); }
 });
 
@@ -262,14 +263,14 @@ it('retains prior ownership when a received provider refusal races with cancella
         return response({}, 404);
       }
     }
-    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: {} } } });
+    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: { EXISTING: { type: 'plain_text', value: 'kept' } } } } });
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
-    await expect(kit.invokeAction('pages-variables-sync', { ...sync, set: [binding('GOOD', 'plain'), binding('BAD', 'plain')] },
-      { signal: controller.signal })).resolves.toMatchObject({ owned: [{ key: 'GOOD', providerId: 'GOOD', desiredRevision: 2 }],
-      failures: [{ key: 'BAD', code: 'provider_request_failed' }] });
-    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH', 'PATCH']);
+    await expect(kit.invokeAction('pages-variables-sync', { ...sync, owned: [owned('EXISTING')], set: [binding('GOOD', 'plain'), binding('BAD', 'plain')] },
+      { signal: controller.signal })).resolves.toMatchObject({ owned: [owned('EXISTING')],
+      failures: [{ key: 'GOOD', code: 'provider_request_failed' }, { key: 'BAD', code: 'provider_request_failed' }] });
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
   } finally { await kit.dispose(); }
 });
 
@@ -305,12 +306,12 @@ it('preserves every unrelated Worker binding by inheritance while changing plain
     expect(bindings.map(binding => binding.name)).toEqual(['FOREIGN', 'DB', 'NEW']);
     expect(JSON.stringify(result)).not.toContain('private-echo');
     expect(requests.every(request => new URL(request.url).pathname.endsWith('/workers/scripts/worker-exact/settings'))).toBe(true);
-    expect(entry.manifest.contributes.deploymentTargets.find(target => target.id === 'workers'))
+    expect(entry.manifest.contributes.deploymentTargets?.find(target => target.id === 'workers'))
       .toMatchObject({ actions: { variables: { read: 'workers-variables-read', sync: 'workers-variables-sync' } } });
   } finally { await kit.dispose(); }
 });
 
-it.each([
+it.each<{ action: string; providerEnvironment: ProtocolJsonValue }>([
   { action: 'workers-variables-sync', providerEnvironment: { kind: 'native', selection: { kind: 'preview', scriptName: 'worker-exact', previewName: 'candidate' } } },
   { action: 'pages-variables-read', providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'candidate' } } },
 ])('refuses unsupported scope before touching production ($action)', async ({ action, providerEnvironment }) => {
@@ -325,25 +326,34 @@ it('keeps successful per-key provenance and does not retry an unknown provider w
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    if (request.method === 'PATCH') {
+    if (request.method === 'PUT') {
       const body = JSON.parse(new TextDecoder().decode(request.body));
-      const key = Object.keys(body.deployment_configs.production.env_vars)[0];
-      if (key === 'LOST') throw new Error('Lost provider response with private body');
-      if (key === 'DENIED') return response({}, 400);
+      if (body.name === 'LOST') throw new Error('Lost provider response with private body');
+      if (body.name === 'DENIED') return response({}, 400);
+      return response({});
     }
-    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: {} } } });
+    return response({ bindings: [] });
   } });
-  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected secret mutation'); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http,
+    secrets: { readSavedSecret: async () => 'secret-value', saveShared: unsupported, status: unsupported,
+      get: unsupported, set: unsupported, delete: unsupported } } });
   try {
-    await expect(kit.invokeAction('pages-variables-sync', { ...sync, set: [binding('OK', 'value'), binding('LOST', 'value'), binding('DENIED', 'value')] }))
+    await expect(kit.invokeAction('workers-variables-sync', { ...sync,
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
+      set: [
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'OK', source: { kind: 'secret', ref: 'happier:shared-secret:v1:ok', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'LOST', source: { kind: 'secret', ref: 'happier:shared-secret:v1:lost', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'DENIED', source: { kind: 'secret', ref: 'happier:shared-secret:v1:denied', resourceRevision: 1 } }),
+      ] }))
       .resolves.toMatchObject({ owned: [{ key: 'OK', providerId: 'OK', desiredRevision: 2 }], failures: [
         { key: 'LOST', code: 'outcome_unknown' }, { key: 'DENIED', code: 'provider_request_failed' },
       ] });
-    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH', 'PATCH', 'PATCH']);
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PUT', 'PUT', 'PUT']);
   } finally { await kit.dispose(); }
 });
 
-it.each(['lost reply', '5xx envelope', 'response limit'])('stops Worker replacement writes after an unknown outcome (%s)', async (outcome) => {
+it.each(['lost reply', '5xx envelope', 'response limit'])('reports unknown outcome for all keys in a single Worker replacement write (%s)', async (outcome) => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
@@ -358,7 +368,7 @@ it.each(['lost reply', '5xx envelope', 'response limit'])('stops Worker replacem
   try {
     await expect(kit.invokeAction('workers-variables-sync', { ...sync, providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
       set: [binding('FIRST', 'value'), binding('SECOND', 'value')] })).resolves.toMatchObject({ owned: [], failures: [
-        { key: 'FIRST', code: 'outcome_unknown' }, { key: 'SECOND', code: 'deployment_content_unavailable' },
+        { key: 'FIRST', code: 'outcome_unknown' }, { key: 'SECOND', code: 'outcome_unknown' },
       ] });
     expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
   } finally { await kit.dispose(); }
@@ -547,7 +557,7 @@ it.each(['activate', 'remove'] as const)('refuses to %s a destination named for 
   } finally { await kit.dispose(); }
 });
 
-it('materializes planned.set secrets concurrently ahead of sequential writes with deterministic index-order failures', async () => {
+it('materializes planned.set secrets concurrently ahead of bounded-concurrency secret writes with deterministic index-order failures', async () => {
   const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
   let secretInFlight = 0;
   let secretPeak = 0;
@@ -564,7 +574,7 @@ it('materializes planned.set secrets concurrently ahead of sequential writes wit
     try {
       const body = JSON.parse(new TextDecoder().decode(request.body));
       writtenNames.push(body.name);
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 15));
       return response({});
     } finally {
       writeInFlight -= 1;
@@ -601,7 +611,7 @@ it('materializes planned.set secrets concurrently ahead of sequential writes wit
         createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_D', source: { kind: 'secret', ref: 'happier:shared-secret:v1:d', resourceRevision: 1 } }),
       ] });
     expect(secretPeak).toBe(4);
-    expect(writePeak).toBe(1);
+    expect(writePeak).toBe(2);
     expect(writtenNames).toEqual(['SECRET_B', 'SECRET_D']);
     expect(result).toMatchObject({
       owned: [
@@ -611,6 +621,158 @@ it('materializes planned.set secrets concurrently ahead of sequential writes wit
       failures: [
         { key: 'SECRET_A', code: 'plugin_secret_custody_unavailable' },
         { key: 'SECRET_C', code: 'secret_missing' },
+      ],
+    });
+  } finally { await kit.dispose(); }
+});
+
+it('batches all Pages variable sets and removals into a single PATCH request (D14)', async () => {
+  const requests: HttpRequest[] = [];
+  let patchEnvVars: Record<string, unknown> | undefined;
+  const http = createPluginHttpFixture({
+    async request(request) {
+      requests.push(request);
+      if (request.method === 'PATCH') {
+        const body = JSON.parse(new TextDecoder().decode(request.body));
+        patchEnvVars = body.deployment_configs.production.env_vars;
+      }
+      return response({
+        id: 'project-exact',
+        name: 'my-project',
+        deployment_configs: {
+          production: {
+            wrangler_config_hash: 'prod-hash',
+            env_vars: {
+              OLD_1: { type: 'plain_text', value: 'v1' },
+              OLD_2: { type: 'plain_text', value: 'v2' },
+              FOREIGN: { type: 'plain_text', value: 'keep' },
+            },
+          },
+        },
+      });
+    },
+  });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    const result = await kit.invokeAction('pages-variables-sync', {
+      ...sync,
+      owned: [owned('OLD_1'), owned('OLD_2')],
+      set: [binding('NEW_1', 'a'), binding('NEW_2', 'b'), binding('NEW_3', 'c')],
+      remove: ['OLD_1', 'OLD_2'],
+    });
+    // Before D14: 1 GET + 5 sequential PATCHes. After D14: 1 GET + 1 batched PATCH.
+    expect(requests.map(r => r.method)).toEqual(['GET', 'PATCH']);
+    expect(patchEnvVars).toEqual({
+      NEW_1: { type: 'plain_text', value: 'a' },
+      NEW_2: { type: 'plain_text', value: 'b' },
+      NEW_3: { type: 'plain_text', value: 'c' },
+      OLD_1: null,
+      OLD_2: null,
+    });
+    expect(result).toMatchObject({
+      failures: [],
+      owned: [
+        { key: 'NEW_1', providerId: 'NEW_1', desiredRevision: 2 },
+        { key: 'NEW_2', providerId: 'NEW_2', desiredRevision: 2 },
+        { key: 'NEW_3', providerId: 'NEW_3', desiredRevision: 2 },
+      ],
+    });
+  } finally { await kit.dispose(); }
+});
+
+it('batches Workers plain_text bindings into 1 settings PATCH and runs secret PUT/DELETE with bounded concurrency (D14)', async () => {
+  const requests: HttpRequest[] = [];
+  let secretInFlight = 0;
+  let peakSecretInFlight = 0;
+  let settingsPatched = false;
+  let secretStartedBeforeSettings = false;
+  let patchedBindings: Array<{ name: string; type: string; text?: string }> = [];
+
+  const http = createPluginHttpFixture({
+    async request(request) {
+      requests.push(request);
+      if (request.method === 'GET') {
+        return response({
+          bindings: [
+            { name: 'OLD_PLAIN', type: 'plain_text', text: 'old' },
+            { name: 'OLD_SECRET_1', type: 'secret_text' },
+            { name: 'OLD_SECRET_2', type: 'secret_text' },
+            { name: 'DB', type: 'd1', id: 'db-1' },
+          ],
+        });
+      }
+      if (request.method === 'PATCH') {
+        const bytes = request.body!;
+        const form = await new Response(Uint8Array.from(bytes).buffer, {
+          headers: { 'content-type': request.headers!['content-type']! },
+        }).formData();
+        patchedBindings = JSON.parse(String(form.get('settings'))).bindings;
+        settingsPatched = true;
+        return response({ bindings: patchedBindings });
+      }
+      if (!settingsPatched) secretStartedBeforeSettings = true;
+      secretInFlight += 1;
+      peakSecretInFlight = Math.max(peakSecretInFlight, secretInFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        return response({});
+      } finally {
+        secretInFlight -= 1;
+      }
+    },
+  });
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected secret mutation'); };
+  const kit = await createPluginTestkit({
+    manifest: entry.manifest,
+    module: entry,
+    services: {
+      http,
+      secrets: {
+        readSavedSecret: async ref => `val-${ref.split(':').at(-1)}`,
+        saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
+      },
+    },
+  });
+  try {
+    const result = await kit.invokeAction('workers-variables-sync', {
+      ...sync,
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
+      owned: [owned('OLD_PLAIN'), owned('OLD_SECRET_1'), owned('OLD_SECRET_2')],
+      set: [
+        binding('PLAIN_1', 'p1'),
+        binding('PLAIN_2', 'p2'),
+        binding('PLAIN_3', 'p3'),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SEC_1', source: { kind: 'secret', ref: 'happier:shared-secret:v1:s1', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SEC_2', source: { kind: 'secret', ref: 'happier:shared-secret:v1:s2', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SEC_3', source: { kind: 'secret', ref: 'happier:shared-secret:v1:s3', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SEC_4', source: { kind: 'secret', ref: 'happier:shared-secret:v1:s4', resourceRevision: 1 } }),
+      ],
+      remove: ['OLD_PLAIN', 'OLD_SECRET_1', 'OLD_SECRET_2'],
+    });
+    // Before D14: 4 sequential settings PATCHes + 6 sequential secret PUT/DELETE (peak 1).
+    // After D14: 1 batched settings PATCH + concurrent secret PUT/DELETE (peak >= 2, <= 6).
+    expect(requests.filter(r => r.method === 'PATCH')).toHaveLength(1);
+    expect(patchedBindings).toEqual([
+      { name: 'OLD_SECRET_1', type: 'inherit' },
+      { name: 'OLD_SECRET_2', type: 'inherit' },
+      { name: 'DB', type: 'inherit' },
+      { name: 'PLAIN_1', type: 'plain_text', text: 'p1' },
+      { name: 'PLAIN_2', type: 'plain_text', text: 'p2' },
+      { name: 'PLAIN_3', type: 'plain_text', text: 'p3' },
+    ]);
+    expect(secretStartedBeforeSettings).toBe(false);
+    expect(peakSecretInFlight).toBeGreaterThanOrEqual(2);
+    expect(peakSecretInFlight).toBeLessThanOrEqual(6);
+    expect(result).toMatchObject({
+      failures: [],
+      owned: [
+        { key: 'PLAIN_1', providerId: 'PLAIN_1', desiredRevision: 2 },
+        { key: 'PLAIN_2', providerId: 'PLAIN_2', desiredRevision: 2 },
+        { key: 'PLAIN_3', providerId: 'PLAIN_3', desiredRevision: 2 },
+        { key: 'SEC_1', providerId: 'SEC_1', desiredRevision: 2 },
+        { key: 'SEC_2', providerId: 'SEC_2', desiredRevision: 2 },
+        { key: 'SEC_3', providerId: 'SEC_3', desiredRevision: 2 },
+        { key: 'SEC_4', providerId: 'SEC_4', desiredRevision: 2 },
       ],
     });
   } finally { await kit.dispose(); }

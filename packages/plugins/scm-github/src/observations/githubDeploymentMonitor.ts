@@ -93,6 +93,9 @@ export async function readGithubDeploymentReviewCandidateV1(input: Readonly<{
       if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== 'number' || !Number.isSafeInteger(body.total_count) || body.total_count < 0) throw new RangeError('Waiting deployments are incomplete');
       const runs = body.workflow_runs.map(value => {
         const native = record(value);
+        if (native.repository !== undefined && readGithubPositiveDecimal(record(native.repository).id, 'repository ID') !== repository.repositoryId) {
+          throw new RangeError('Deployment run provenance changed');
+        }
         const run = { runId: readGithubPositiveDecimal(native.id, 'run ID'),
           ...(native.run_attempt === undefined ? {} : { attempt: readGithubPositiveDecimal(native.run_attempt, 'attempt') }),
           ...(native.updated_at === undefined ? {} : { updatedAt: native.updated_at }),
@@ -121,7 +124,13 @@ export async function readGithubDeploymentReviewCandidateV1(input: Readonly<{
   // GitHub's filtered search ceiling must never turn an incomplete census into
   // proof that an earlier environment resolved.
   if (input.deliveredRunId === undefined && candidateCount !== total) throw new RangeError('Waiting deployment population is incomplete');
+  const censusAttemptByRunId = new Map<string, string>();
   if (input.deliveredRunId === undefined) {
+    for (const page of pages) {
+      for (const run of page.runs) {
+        if (run.attempt !== undefined) censusAttemptByRunId.set(run.runId, run.attempt);
+      }
+    }
     for (const previous of input.previousCursors) {
       for (const runId of deploymentCensusDemand(previous, pages).runIds) runIds.add(runId);
     }
@@ -129,13 +138,16 @@ export async function readGithubDeploymentReviewCandidateV1(input: Readonly<{
   const runResults = await Promise.all([...runIds].map(async (runId): Promise<readonly [string, GithubDeploymentRunReadV1]> => {
     context.signal.throwIfAborted();
     try {
-      const runResult = await requestGithubCiJson(client, `${root}/${runId}`);
-      if (runResult.kind !== 'value') throw new RangeError('Unconditional deployment run returned 304');
-      const run = record(runResult.value);
-      const nativeRepository = record(run.repository);
-      if (readGithubPositiveDecimal(run.id, 'run ID') !== runId
-        || readGithubPositiveDecimal(nativeRepository.id, 'repository ID') !== repository.repositoryId) throw new RangeError('Deployment run provenance changed');
-      const attempt = readGithubPositiveDecimal(run.run_attempt, 'attempt');
+      let attempt = censusAttemptByRunId.get(runId);
+      if (attempt === undefined) {
+        const runResult = await requestGithubCiJson(client, `${root}/${runId}`);
+        if (runResult.kind !== 'value') throw new RangeError('Unconditional deployment run returned 304');
+        const run = record(runResult.value);
+        const nativeRepository = record(run.repository);
+        if (readGithubPositiveDecimal(run.id, 'run ID') !== runId
+          || readGithubPositiveDecimal(nativeRepository.id, 'repository ID') !== repository.repositoryId) throw new RangeError('Deployment run provenance changed');
+        attempt = readGithubPositiveDecimal(run.run_attempt, 'attempt');
+      }
       const pendingResult = await requestGithubCiJson(client, `${root}/${runId}/pending_deployments`);
       if (pendingResult.kind !== 'value') throw new RangeError('Unconditional pending deployments returned 304');
       const pending = decodeGithubPendingDeploymentsV1(pendingResult.value, { repository: { kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner }, runId });

@@ -17,15 +17,24 @@ async function acquireLog(client: GithubApiMediaClientV1, job: ForgeCiJobV1): Pr
     text: decodeForgeCiLogBytesV1([response.body]), startLine: 1, startByte: 0, complete: true, continuation: null };
 }
 
+function githubJobLogId(job: ForgeCiJobV1): string {
+  const run = job.ref.selection.kind === 'run' ? job.ref.selection.run : job.ref.selection.attempt.run;
+  return `${run.runId}:${job.ref.selection.kind === 'attempt' ? job.ref.selection.attempt.attemptId : 'current'}:${job.ref.jobId}`;
+}
+
 export async function readGithubJobLog(client: GithubApiMediaClientV1, input: ForgeCiActionInputByOperationV1['readJobLog']) {
+  const cursor = input.cursor === undefined ? undefined : decodeTriagePagingTokenV1(input.cursor);
+  if (input.cursor !== undefined && (cursor === null || typeof cursor.query !== 'string' || typeof cursor.lineIndex !== 'number' || typeof cursor.utf16Offset !== 'number')) {
+    return githubCiUnavailable('github_log_continuation_invalid');
+  }
   const job = await readSelectedGithubJob(client, input);
+  if (job.state.phase !== 'completed') return { kind: 'value', value: { kind: 'pending', job: job.ref } as const };
+  // Completed native logs are immutable; bind their identity and selection without serializing the body.
+  const query = githubCiCursorQuery(client, 'github-ci-log-page-v1', [githubJobLogId(job), JSON.stringify(input.selection)]);
+  if (cursor !== undefined && cursor !== null && cursor.query !== query) return githubCiUnavailable('github_log_continuation_invalid');
   const log = await acquireLog(client, job);
   if (log.kind !== 'available') return { kind: 'value', value: log };
   const index = buildForgeCiLogIndexV1({ log, steps: job.steps.kind === 'available' ? job.steps.values : [] });
-  // Completed native logs are immutable; bind their identity and selection without serializing the body.
-  const query = githubCiCursorQuery(client, 'github-ci-log-page-v1', [log.logId, JSON.stringify(input.selection)]);
-  const cursor = input.cursor === undefined ? undefined : decodeTriagePagingTokenV1(input.cursor);
-  if (input.cursor !== undefined && (cursor?.query !== query || typeof cursor.lineIndex !== 'number' || typeof cursor.utf16Offset !== 'number')) return githubCiUnavailable('github_log_continuation_invalid');
   return projectForgeCiLogPageV1({ index, selection: input.selection,
     ...(cursor === undefined || cursor === null ? {} : { position: { lineIndex: cursor.lineIndex as number, utf16Offset: cursor.utf16Offset as number } }),
     ...(input.maxSerializedBytes === undefined ? {} : { maxSerializedBytes: input.maxSerializedBytes }),

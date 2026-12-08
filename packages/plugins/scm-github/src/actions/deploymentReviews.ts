@@ -99,11 +99,13 @@ async function reviewDeployments(input: ReviewInput, decision: 'approved' | 'rej
   catch { return { kind: 'rejected', failure: invalid('github_deployment_target_invalid') }; }
   const webUrl = `https://github.com/${input.repository.repository}/actions/runs/${input.runId}`;
   try {
-    const run = await readExactGithubRun(client, input.repository, input.runId);
-    if (input.attempt !== undefined && readGithubPositiveDecimal(run.run_attempt, 'attempt') !== input.attempt) {
+    const [run, pending] = await Promise.all([
+      input.attempt !== undefined ? readExactGithubRun(client, input.repository, input.runId) : Promise.resolve(undefined),
+      readDeployments({ repository: input.repository, runId: input.runId }, client),
+    ]);
+    if (run !== undefined && input.attempt !== undefined && readGithubPositiveDecimal(run.run_attempt, 'attempt') !== input.attempt) {
       return { kind: 'rejected', failure: invalid('github_deployment_selection_stale') };
     }
-    const pending = await readDeployments({ repository: input.repository, runId: input.runId }, client);
     if (pending.kind !== 'value') return { kind: 'rejected', failure: pending.kind === 'unavailable' ? pending.failure : invalid('github_deployment_freshness_unavailable') };
     const environments = new Map(pending.value.rows.map(environment => [environment.id, environment]));
     if (input.environmentIds.some(id => environments.get(id)?.eligible !== true)) return { kind: 'rejected', failure: { class: 'permission', code: 'github_deployment_not_eligible' } };
