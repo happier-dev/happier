@@ -106,6 +106,8 @@ const lightThemeBase = {
                 foreground: '#FF291D',
                 textForeground: '#BE2525',
                 background: 'rgba(255, 59, 48, 0.075)',
+                // The faint failure tint a cause block stands on (lab machine-pick-1204 o-fail: 7% of the danger ink).
+                tint: 'rgba(255, 59, 48, 0.075)',
                 border: '#FF3B30',
             },
             info: {
@@ -520,6 +522,7 @@ const darkThemeBase = {
                 foreground: '#EE6E6C',
                 textForeground: '#F58B89',
                 background: 'rgba(238, 110, 108, 0.15)',
+                tint: Color('#EE6E6C').alpha(0.07).rgb().string(),
                 border: '#EE6E6C',
             },
             info: {

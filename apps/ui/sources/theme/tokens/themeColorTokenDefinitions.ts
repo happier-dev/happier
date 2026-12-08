@@ -144,6 +144,7 @@ export const THEME_COLOR_TOKEN_CLASSIFICATIONS = [
     { path: ['status', 'default'], status: 'derived', reason: 'Connection status color derived from state neutral semantics.' },
     { path: ['status', 'disconnected'], status: 'derived', reason: 'Connection status color derived from state neutral semantics.' },
     { path: ['status', 'error'], status: 'derived', reason: 'Connection status color derived from state danger semantics.' },
+    { path: ['state', 'danger', 'tint'], status: 'internal', reason: 'Faint failure wash under a flow step\'s cause block (lab machine-pick-1204 o-fail); not part of the V1 public theme profile surface.' },
 
     { path: ['syntax', 'bracket1'], status: 'internal', reason: 'Bracket-pair syntax color is internal until bracket colorization is exposed as a public editor token.' },
     { path: ['syntax', 'bracket2'], status: 'internal', reason: 'Bracket-pair syntax color is internal until bracket colorization is exposed as a public editor token.' },

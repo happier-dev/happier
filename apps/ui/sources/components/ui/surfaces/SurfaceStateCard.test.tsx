@@ -221,6 +221,24 @@ describe('SurfaceStateCard', () => {
         await screen.pressByTestIdAsync('notice-retry');
         expect(onRetry).toHaveBeenCalledOnce();
     });
+    // A flow step's failure (lab o-fail): the cause over one line of detail in a lightly tinted block, no glyph, and the
+    // owner's recovery and Details kept under the words.
+    it('draws a cause block as a tinted title over its detail that keeps its recovery and Details', async () => {
+        const onRetry = vi.fn();
+        const screen = await renderScreen(<SurfaceStateCard testID="cause" size="line" lineLayout="cause" kind="error"
+            title="fathom has 10 sandboxes running" reason="Stop one on Vercel, then try again." diagnosticCode="managed_start_refused"
+            action={{ testID: 'cause-retry', label: 'Try again', onPress: onRetry }} />);
+        const texts = screen.findAllByType('Text' as never).map((node) => String(node.props.children));
+        expect(texts).toEqual(expect.arrayContaining(['fathom has 10 sandboxes running', 'Stop one on Vercel, then try again.']));
+        expect(texts.some((text) => text.includes(' · '))).toBe(false);
+        const block = screen.findByTestId('cause');
+        expect(block?.props.style).toMatchObject({ backgroundColor: lightTheme.colors.state.danger.tint });
+        // No state glyph: only the Details disclosure's caret is drawn.
+        expect(screen.findAllByType('Icon' as never).map((node) => String(node.props.name)).filter((name) => !/caret|chevron/.test(name))).toEqual([]);
+        expect(screen.findByTestId('cause-details-toggle')).toBeTruthy();
+        await screen.pressByTestIdAsync('cause-retry');
+        expect(onRetry).toHaveBeenCalledOnce();
+    });
     // A line's second way forward can open a panel (a recovery strip's Details): it says whether that panel is open.
     it('announces whether a line recovery that opens a panel has it open', async () => {
         const screen = await renderScreen(<SurfaceStateCard testID="error" size="line" kind="error" title="Couldn’t start"

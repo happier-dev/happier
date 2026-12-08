@@ -128,6 +128,20 @@ describe('ActionInputFields', () => {
         expect(findTestInstanceByTypeContainingText(screen.tree, 'Text', 'workflows.start.choicesFailed')).toBeFalsy();
     });
 
+    // A machine flow's form before its account is connected (lab machine-pick-1204 o-2none): every field, text or number,
+    // is the same closed box saying when it opens, with nothing to type into yet.
+    it('holds text and number fields closed with the host\'s waiting reading', async () => {
+        const image = effectiveField({ path: 'image', title: 'Image', widget: 'text' });
+        const vcpus = effectiveField({ path: 'vcpus', title: 'vCPUs', widget: 'integer' });
+        const resolveFieldOptions = Object.assign(() => [], { retry: vi.fn() });
+        const screen = await renderScreen(<ActionInputFields fields={[image, vcpus]} input={{ image: 'sandbox/universal', vcpus: 2 }} editable
+            resolveFieldOptions={resolveFieldOptions} resolveFieldWaitsOn={() => ({ reading: 'After you connect' })} onPatch={vi.fn()} />);
+        const triggers = screen.findAllByType('Pressable').filter(node => String(node.props.accessibilityLabel ?? '').endsWith(': After you connect'));
+        expect(triggers.map(node => node.props.accessibilityLabel)).toEqual(['Image: After you connect', 'vCPUs: After you connect']);
+        expect(triggers.every(node => node.props.disabled === true)).toBe(true);
+        expect(screen.findAllByType('TextInput')).toHaveLength(0);
+    });
+
     it('explains an unavailable Notify channel source and lets the person retry', async () => {
         const field = effectiveField({ path: 'channels', title: 'Send to', widget: 'multiselect',
             optionsSourceId: 'notifications.channels.available' });

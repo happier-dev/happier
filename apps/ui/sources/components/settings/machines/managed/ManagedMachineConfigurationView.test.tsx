@@ -1386,6 +1386,53 @@ describe('mounted managed configurator', () => {
       expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step, names a failed read in its heading, says the owner\'s cause under its fields and offers Try again in the footer (lab o-fail)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-fail.example.test',
+      serverIdentityId: 'srv_one_off_fail', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+      id: defaultController.machineId, installationId: defaultController.installationId,
+    })]);
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [provisioner] }],
+      ['machines.provisioners.check', { available: true }],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    await answerProvisionerAction(serverId, '/v1/actions/machines.provisioners.options', { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId,
+        execution: { ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable' } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { t } = await import('@/text');
+    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const headings: [string, string | undefined][] = [];
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={(heading, subtitle) => { headings.push([heading, subtitle]); }} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
+      // The sheet's question becomes what failed, its subtitle what that left behind.
+      const title = provisioner.descriptor.title;
+      expect(headings.at(-1)).toEqual([t('managedOneOff.readFailedTitle', { provider: title }), t('managedOneOff.nothingCreatedYet')]);
+      // The owner's typed cause leads the block, unchanged, over what is kept; nothing in it is a button.
+      const card = screen.tree.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-config.error')!;
+      expect(card.props).toMatchObject({ lineLayout: 'cause',
+        title: resolveActionExecutionFailureMessage({ ok: false, errorCode: 'credential_unavailable' }, t('managedMachines.options.unavailable')),
+        reason: t('managedOneOff.messageKept'), diagnosticCode: 'credential_unavailable' });
+      expect(card.props.action).toBeUndefined();
+      // The footer offers the way on: Try again as its one primary, with what the refusal left undone beside it.
+      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        expect(footerScreen.findByTestId('managed-config.flow.try-again')?.props.accessibilityLabel ?? footerScreen.getTextContent())
+          .toContain(t('managedMachines.actions.tryAgain'));
+        expect(footerScreen.getTextContent()).toContain(t('managedOneOff.messageNotSent'));
+      } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
   it.each([false, true])('keeps a thrown provider sign-in repair through the CLI error, configuration read and summary (remediation=%s)', async (withRemediation) => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
@@ -1757,6 +1804,45 @@ describe('mounted managed configurator', () => {
         expect(footerScreen.getTextContent()).toContain(t('managedOneOff.connectToStart', { provider: 'Agent37' }));
         expect(footerScreen.getTextContent()).not.toContain(t('managedMachines.credential.required'));
       } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
+
+  it('as a one-off flow step with no account yet, keeps the form\'s fields in place, each closed until the account answers (lab machine-pick-1204 o-2none)', async () => {
+    runtimeHost.current = 'native';
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-vercel/src/account');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const homeId = 'srv_vercel_flow_no_account';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://vercel-flow-no-account.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+    } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, '/v4/connect/qualified/accounts', {
+      body: { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accounts: [] },
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'vercel' })}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('managed-config.connect:'))).not.toHaveLength(0));
+      const reading = `: ${t('managedOneOff.afterYouConnect')}`;
+      await waitForHomeGovernance(() => expect(screen.findAllByType('Pressable')
+        .filter(node => String(node.props.accessibilityLabel ?? '').endsWith(reading)).length).toBeGreaterThan(0));
+      const waiting = screen.findAllByType('Pressable').filter(node => String(node.props.accessibilityLabel ?? '').endsWith(reading));
+      // Each required field of the provider's form, closed: nothing to type or pick before the account answers.
+      expect(waiting.every(node => node.props.disabled === true)).toBe(true);
+      expect(screen.findByTestId('managed-config.field:vcpus')).not.toBeNull();
+      expect(screen.findAllByType('TextInput').filter(node => String(node.props.testID ?? '').startsWith('managed-config.field:'))).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
 

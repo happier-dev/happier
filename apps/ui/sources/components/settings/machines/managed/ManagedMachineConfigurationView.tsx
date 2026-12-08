@@ -4,6 +4,8 @@ import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './ma
 import * as React from 'react';
 import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
@@ -140,7 +142,7 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * A step of a flow sheet (the one-off machine flow, lab machine-pick-1204 o-2): the host's question head carries
      * this heading instead of a page header, and `onCancel` is the step's Back.
      */
-    flowHeading?: (heading: string) => void;
+    flowHeading?: (heading: string, subtitle?: string) => void;
     /** Isolation asks the selected launch's canonical declaration for local hosting. */
     sessionPlacement?: 'controller-local';
     /** Exact caller-supplied native query; never inferred from the viewing device's filesystem. */
@@ -172,6 +174,8 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     /** A host that embeds new-preset authoring (Machine Isolation's add flow) keeps the saved preset instead of opening its page. */
     onPresetSaved?: (preset: Readonly<{ serverId: string; id: string; name: string }>) => void;
 }>;
+/** A flow field held until its account is connected says when it opens (lab o-2none). */
+const awaitsAccountReading = () => ({ reading: t('managedOneOff.afterYouConnect') });
 function blockedCreation<Reason extends string>(reason: Reason, message: string) {
     return { kind: 'disabled', reason, message } as const;
 }
@@ -302,18 +306,21 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const [limit, setLimit] = React.useState<number | undefined>();
     // One failure line for the page; it names the operation that failed so a refused Create or Save isn't told as a read.
     const [error, setErrorState] = React.useState<(Readonly<{ code: string; during: 'read' | 'create' | 'save'; reason?: string; diagnosticDetail?: string;
-        repairAccount?: QualifiedConnectedAccountRef; repairTarget?: ProvisionerRepairTarget }>
+        repairAccount?: QualifiedConnectedAccountRef; repairTarget?: ProvisionerRepairTarget; openUrl?: string }>
         & Pick<ManagedProvisionerFailure, 'optionsRefusal'>) | null>(null);
     const setError = React.useCallback((code: string | null, during: 'read' | 'create' | 'save' = 'read', reason?: string,
         diagnosticDetail?: string, failure?: Pick<ManagedProvisionerFailure, 'remediation' | 'optionsRefusal'>,
         credentials?: readonly ManagedCredentialSelectionV1[], repairTarget?: ProvisionerRepairTarget) => {
         const repairAccount = findProvisionerRepairAccount(failure?.remediation, credentials);
         const optionsRefusal = failure?.optionsRefusal;
+        // The provider's own way forward ("Open Vercel"), when its typed refusal names one.
+        const openUrl = failure?.remediation?.kind === 'openUrl' ? failure.remediation.url : undefined;
         setErrorState(current => current?.code === code && current.during === during && current.reason === reason
+            && current.openUrl === openUrl
             && current.diagnosticDetail === diagnosticDetail && pluginJsonValuesEqual(current.repairAccount ?? null, repairAccount ?? null)
             && pluginJsonValuesEqual(current.optionsRefusal ?? null, optionsRefusal ?? null)
             && sameProvisionerRepairTarget(current.repairTarget, repairTarget) ? current
-            : code === null ? null : { code, during, reason, diagnosticDetail, repairAccount, optionsRefusal, repairTarget });
+            : code === null ? null : { code, during, reason, diagnosticDetail, repairAccount, optionsRefusal, repairTarget, openUrl });
     }, []);
     const [readRevision, bumpReadRevision] = React.useReducer((value: number) => value + 1, 0);
     const [saved, setSaved] = React.useState<Readonly<{ id: string; name: string; serverId: string }> | null>(null);
@@ -501,7 +508,21 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? flowHeading && !props.presetOnly ? t('managedOneOff.connectToStart', { provider: title }) : t('managedMachines.credential.required')
         : t('managedMachines.credential.choose');
     const flowTitle = !presentation.kindTitle ? title : t('managedOneOff.startTitle', { provider: title, kind: presentation.kindTitle });
-    React.useLayoutEffect(() => { if (flowHeading && title) flowHeading(flowTitle); }, [flowHeading, flowTitle, title]);
+    // A refusal stays in the sheet and names itself (lab o-fail): the step's question becomes what failed, and its
+    // subtitle what that left behind. The cause and its guidance stand under the fields; the footer offers the way on.
+    const flowFailure = flowHeading && !props.presetOnly && error && !(poolUnavailableAtReview && error.during === 'read') ? error : null;
+    const flowFailureTitle = !flowFailure ? null : flowFailure.during === 'create'
+        ? t('managedOneOff.failedTitle', { provider: title, kind: presentation.kindTitle ?? '' })
+        : flowFailure.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedOneOff.readFailedTitle', { provider: title });
+    const failureUrl = flowFailure?.openUrl;
+    const flowFailureSubtitle = !flowFailure ? undefined
+        : t(flowFailure.during === 'create' ? 'managedOneOff.nothingCreatedOrBilled' : 'managedOneOff.nothingCreatedYet');
+    // A read retries its read and a stale preset is reviewed; a refused Create or Save is retried by its own action.
+    const errorRecovery = !error ? undefined : error.code === 'conflict' ? { label: t('managedMachines.actions.review'), onPress: () => presetQuery.refresh() }
+        : error.during === 'read' ? { label: t('managedMachines.actions.tryAgain'), onPress: retry } : undefined;
+    React.useLayoutEffect(() => {
+        if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
+    }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
@@ -1106,7 +1127,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             onChange: policy => setDraft(current => current ? { ...current, override: policy } : current),
             onReset: () => setDraft(current => current ? { ...current, override: undefined,
                 preset: props.presetOnly && current.preset ? { id: current.preset.id, revision: current.preset.revision, name: current.preset.name } : current.preset } : current), disabled: !catalogPlacementAvailable || !catalogProvisioner || busy } : undefined,
-        primary: { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
+        // After a refusal a flow step's one primary is the way on (lab o-fail "Try again"): a read reads again, a refused
+        // Start starts again; its note says what the refusal left undone.
+        primary: flowFailure ? { label: errorRecovery?.label ?? t('managedMachines.actions.tryAgain'),
+            onPress: errorRecovery?.onPress ?? (() => { if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
+                else if (props.onUse) void commitUse(); else void create(); }),
+            disabled: !errorRecovery && (!mayCreate || flowHostedPending || flowSavesPreset && !maySave), loading: busy,
+            testID: 'managed-config.flow.try-again',
+            ...(props.startsSession ? { footnote: t('managedOneOff.messageNotSent') } : {}) }
+        : { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
             // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
             : props.flowHeading && !props.presetOnly ? provisioner?.descriptor.kindTitle
                 ? t('managedOneOff.startPrimary', { provider: title, kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) })
@@ -1127,6 +1156,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
         // A flow step saves its preset through the body's checkbox, not a second footer action.
         secondary: !props.presetOnly && !props.flowHeading ? [...(continuationCancel ?? []), { label: t('managedMachines.receipt.saveAsPreset'), onPress: () => { void save(); }, disabled: !maySave, testID: 'managed-config.save-preset', tone: 'text' }]
+            // The owner's way forward from its refusal, beside Back: the account's own repair (sign it in again, where its
+            // scope such as a Vercel project is chosen), else the provider's page ("Open Vercel").
+            : flowFailure?.repairAccount && flowFailure.repairTarget && isRepairTargetCurrent(flowFailure.repairTarget)
+                ? [...(continuationCancel ?? []), { label: t('managedMachines.add.action.setUp'), tone: 'bordered' as const,
+                    testID: 'managed-config.account-repair', onPress: () => openRepairAccount?.() }]
+            : failureUrl ? [...(continuationCancel ?? []), { label: t('managedOneOff.openProvider', { provider: title }), tone: 'bordered' as const,
+                testID: 'managed-config.flow.open-provider', onPress: () => { fireAndForget(openExternalUrl(failureUrl), { tag: 'ManagedMachineConfigurationView.openProvider' }); } }]
             : continuationCancel,
         secondaryNote: !props.presetOnly && presetRetention?.kind === 'deadline' ? t('machinePresets.deadlineOmitted') : undefined,
     };
@@ -1183,16 +1219,21 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             disabled={row.disabled || !!row.onPress && busy} onPress={row.onPress} />);
     };
     const failurePrerequisites = currentRefusal?.optionsRefusal?.prerequisites ?? [];
+    // The operation that failed, in its own words; the owner's typed cause, when it gives one, says why.
+    const errorOperation = error ? error.code === 'conflict' ? t('machinePresets.conflict')
+        : error.code === 'machine_setup_conflict' ? t('machinePresets.setup.itemConflict')
+        : error.during === 'create' ? resolveSystemTaskFailureMessage({ code: error.code, message: null }) ?? t('managedMachines.options.createFailed')
+        : error.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedMachines.options.error') : '';
     const errorContent = error && !(poolUnavailableAtReview && error.during === 'read') ? <>
-        {/* A read retries its read; a refused Create or Save is retried from the receipt's own action, which stays in view. */}
-        <SurfaceStateCard kind="error" size="line" title={error.reason ?? (error.code === 'conflict' ? t('machinePresets.conflict')
-            : error.code === 'machine_setup_conflict' ? t('machinePresets.setup.itemConflict')
-            : error.during === 'create' ? resolveSystemTaskFailureMessage({ code: error.code, message: null }) ?? t('managedMachines.options.createFailed')
-            : error.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedMachines.options.error'))}
-            diagnosticCode={error.code === 'conflict' || error.code === 'machine_setup_conflict' ? undefined : error.code} diagnosticDetail={error.diagnosticDetail} testID="managed-config.error"
-            {...(error.code === 'conflict' || error.during === 'read' ? { action: { label: t(error.code === 'conflict' ? 'managedMachines.actions.review'
-                : 'managedMachines.actions.tryAgain'), onPress: error.code === 'conflict' ? presetQuery.refresh : retry } } : {})} />
-        {repairRows(failurePrerequisites, refusalTarget, openRepairAccount)}
+        {/* A read retries its read; a refused Create or Save is retried from the receipt's own action, which stays in view.
+            A flow step says it as the cause block under its fields (lab o-fail): the owner's cause over what is kept, its
+            way on in the footer (the sheet's title already says what failed). */}
+        <SurfaceStateCard kind="error" size="line" {...flowFailure
+            ? { lineLayout: 'cause' as const, title: error.reason ?? errorOperation,
+                reason: props.startsSession ? t('managedOneOff.messageKept') : undefined }
+            : { title: error.reason ?? errorOperation, ...(errorRecovery ? { action: errorRecovery } : {}) }}
+            diagnosticCode={error.code === 'conflict' || error.code === 'machine_setup_conflict' ? undefined : error.code} diagnosticDetail={error.diagnosticDetail} testID="managed-config.error" />
+        {repairRows(failurePrerequisites, refusalTarget, flowFailure ? undefined : openRepairAccount)}
     </> : null;
     const errorNotice = errorContent ? <ItemGroup>{errorContent}</ItemGroup> : null;
     const prewarmControl = (ready: boolean) => canPrewarm ? <ItemGroup>
@@ -1552,7 +1593,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             <ManagedFlowConnectAccount key={qualifiedPurposeKey(purpose)}
                 testID={`managed-config.connect:${purpose.purpose}`} provider={title} mark={serviceMark(purpose.purpose)}
                 disabled={!credentialEditable} onConnect={() => { void openAccountSetup(purpose.purpose); }} />);
-        const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : [])];
+        // With no account yet the form's choices keep their places, each closed until the account answers (lab o-2none).
+        // A field that needs a sentence of its own (Vercel's snapshot retention) is a detail for once there are values.
+        const waitingCells = awaitsAccount && !choicesBlocked ? launchFields.filter(field => field.required && !field.description).map(field =>
+            <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame="field" input={fieldInput} editable={false}
+                resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`}
+                resolveFieldWaitsOn={awaitsAccountReading} onPatch={patchLaunch} />) : [];
+        const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : waitingCells)];
         const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
         // An image is a long path an input can't shorten: on a phone it takes the line instead of being cut mid-word
         // (REREVIEW-C-1207 #11, "vercel/sandbox/univer").

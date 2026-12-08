@@ -87,6 +87,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
     },
+    /** A cause block's headline (lab o-fail `.cause1 .r-label`): the label step in ink. */
+    causeTitle: {
+        ...Typography.variant('label'),
+        color: theme.colors.text.primary,
+    },
     /** A notice's title over its quiet second line: the words in ink, one weight up. */
     lineTitle: {
         ...Typography.default('semiBold'),
@@ -145,9 +150,11 @@ export function SurfaceStateCard(props: Readonly<{
     /**
      * `notice`: a door-width notice in a centred column (first-open welcome): the title over the reason on its own quiet
      * line, the action as a round icon button flush on the line's end (`actionGlyph`). `after`: the action follows its
-     * sentence on one line while both fit ("3 viewed files hidden · Show"). Line size only.
+     * sentence on one line while both fit ("3 viewed files hidden · Show"). `cause`: a flow step's failure under its
+     * fields (lab o-fail): the title over the reason in a lightly tinted block, no glyph, Details and the recovery as
+     * words under them. Line size only.
      */
-    lineLayout?: 'sentence' | 'notice' | 'after';
+    lineLayout?: 'sentence' | 'notice' | 'after' | 'cause';
     /** A notice's round action: `retry` for Try again, `forward` for the alternative choice. */
     actionGlyph?: 'retry' | 'forward';
     /** Already-translated title: what is here, or what failed, in the person's words. */
@@ -260,17 +267,19 @@ export function SurfaceStateCard(props: Readonly<{
         ) : props.icon ?? (lineIconName
             ? <Icon name={lineIconName} size={HAPPIER_STATE_LINE_METRICS.glyphPx} color={lineTint} />
             : reservesLeadingColumn ? EMPTY_LINE_GLYPH : undefined);
+        const cause = props.lineLayout === 'cause';
         const line = (
             <HappierSurfaceState
                 {...shared}
                 size="line"
                 fillsContainer={props.replacesContent}
                 lineDensity={props.lineDensity}
-                glyph={lineGlyph}
-                lineText={props.lineLayout === 'notice'
+                glyph={cause ? undefined : lineGlyph}
+                lineAppearance={cause ? 'cause' : undefined}
+                lineText={props.lineLayout === 'notice' || cause
                     ? props.titleContent ?? props.title
                     : <>{props.titleContent ?? props.title}{props.reason ? (props.reasonContent != null ? <>{' · '}{props.reasonContent}</> : ` · ${props.reason}`) : null}</>}
-                lineSubtitle={props.lineLayout === 'notice' ? props.reasonContent ?? props.reason : undefined}
+                lineSubtitle={props.lineLayout === 'notice' || cause ? props.reasonContent ?? props.reason : undefined}
                 lineActionGlyph={props.lineLayout === 'notice' ? props.actionGlyph : undefined}
                 lineActionPlacement={props.lineLayout === 'after' ? 'after' : undefined}
             />
@@ -371,7 +380,8 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
             if (role === 'quietLink') {
                 return <Text testID={textTestID} accessibilityRole="link" onPress={onPress} style={stylesheet.quietLink}>{children}</Text>;
             }
-            const roleStyle = role === 'lineAction' ? stylesheet.lineAction : role === 'lineTitle' ? stylesheet.lineTitle : role === 'quiet' ? stylesheet.quiet
+            const roleStyle = role === 'lineAction' ? stylesheet.lineAction : role === 'lineTitle' ? stylesheet.lineTitle
+                : role === 'causeTitle' ? stylesheet.causeTitle : role === 'quiet' ? stylesheet.quiet
                 : role === 'live' ? stylesheet.liveText : stylesheet.lineText;
             return <Text testID={textTestID} style={[roleStyle, metrics, role === 'quiet' && align === 'start' ? { textAlign: 'auto' } : null]}>{children}</Text>;
         },
@@ -407,6 +417,7 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
             <DisclosedCodeText testID={testID ? `${testID}-details-code` : undefined} align={align === 'center' ? 'center' : undefined}>{detail}</DisclosedCodeText>
         ),
         pressedFill: theme.colors.surface.pressed,
+        causeFill: theme.colors.state.danger.tint,
         // The notice's round button is an Element on its page: glass over an atmosphere, solid elsewhere.
         renderRoundAction: ({ action, glyph, testID: actionTestID }) => (
             <GlassSurface surfaceGroup="card" nested finishRole={null} style={NOTICE_ROUND_ACTION_WELL_STYLE}>

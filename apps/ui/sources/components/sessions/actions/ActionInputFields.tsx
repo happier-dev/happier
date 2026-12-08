@@ -157,8 +157,10 @@ export function ActionInputFields(props: Readonly<{
     /**
      * The choice above that this field waits on, by its drawn label, when the form owner holds the field back until it
      * is made (Setup's Project before an account is chosen): the field stays closed and says what to choose first.
+     * `{ reading }` is a wait that is not another field, said as given ("After you connect", lab machine-pick-1204
+     * o-2none). Any widget waits the same way: a closed box with the reading in it.
      */
-    resolveFieldWaitsOn?: (field: EffectiveActionInputField) => string | undefined;
+    resolveFieldWaitsOn?: (field: EffectiveActionInputField) => string | Readonly<{ reading: string }> | undefined;
     /**
      * `none`: an enclosing row already names the field, so the control draws no label of its own. `field`: each field
      * stands on its host's flow grid (a machine flow step's pairs): its label over its box, with no row around it and
@@ -194,9 +196,11 @@ export function ActionInputFields(props: Readonly<{
                 // first, rather than reporting the owner's dependency refusal as a failed read.
                 const waitsOn = optionState?.status === 'failed' && optionState.errorCode === 'missing_option_dependency'
                     ? props.fields.find(candidate => candidate.path === optionState.requiredDraftPath) : undefined;
-                const waitsOnLabel = props.resolveFieldWaitsOn?.(field)
-                    ?? (waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined);
-                const waitingReading = waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
+                const waitsOnHost = props.resolveFieldWaitsOn?.(field);
+                const waitsOnLabel = typeof waitsOnHost === 'string' ? waitsOnHost
+                    : waitsOnHost === undefined && waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined;
+                const waitingReading = typeof waitsOnHost === 'object' ? waitsOnHost.reading
+                    : waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
                 const choiceAction = widget === 'select' && !field.allowCustomValue
@@ -242,7 +246,8 @@ export function ActionInputFields(props: Readonly<{
                 return (
                     <HappierInputField<ActionInputOptionValue>
                         key={path}
-                        field={{ ...field, title: label }}
+                        // A waiting field of any kind is the same closed box that says what comes first.
+                        field={{ ...field, title: label, ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}) }}
                         value={value}
                         selection={selection}
                         // A field that waits on another has nothing to read yet: it says what to choose first, with no list

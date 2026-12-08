@@ -5,6 +5,8 @@ import { HappierDisclosureToggle, type HappierDisclosureToggleProps } from '../c
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
+import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import {
   HAPPIER_STATE_LINE_METRICS,
   HAPPIER_STATE_SIZE_METRICS,
@@ -61,6 +63,8 @@ export type HappierSurfaceStateTextRole =
   | 'line'
   /** A door-width notice's title over its second line: the line's words in the ink of a heading line. */
   | 'lineTitle'
+  /** A cause block's headline cause (`lineAppearance: 'cause'`): the label step in ink. */
+  | 'causeTitle'
   | 'lineAction'
   | 'live'
   | 'quiet'
@@ -129,6 +133,8 @@ export type HappierSurfaceStateBindings = Readonly<{
   focusRing?: string;
   /** Fill under a pressed or hovered inline recovery. */
   pressedFill: string;
+  /** The light failure tint behind a cause block (`lineAppearance: 'cause'`); absent, the block stands untinted. */
+  causeFill?: string;
   /**
    * A door-width notice's one recovery as a round icon button (`retry` for Try again, `forward` for the alternative
    * choice); the action's label is its accessible name. Absent, the notice keeps its recovery as words.
@@ -161,6 +167,11 @@ export type HappierSurfaceStateProps = Readonly<{
    * fit and beneath the words only when the sentence needs the row. Default: the recovery on the line's trailing edge.
    */
   lineActionPlacement?: 'after';
+  /**
+   * `cause`: a flow step's failure under its fields (lab o-fail): the headline cause over one line of detail
+   * (`lineSubtitle`) in a lightly tinted block with no glyph; Details and the recovery stay as words under them.
+   */
+  lineAppearance?: 'cause';
   /** The glyph for this size step (a spinner while loading), already themed by the adapter. */
   glyph?: ReactNode;
   /** A line that replaces a body sits in the middle of the room it holds. */
@@ -214,6 +225,18 @@ const LINE_ACTION_LABEL_GAP_PX = 2 * LINE_ACTION_PADDING_PX;
 const BLOCK_TEXT_METRICS: HappierSurfaceStateQuietMetrics = Object.freeze({
   fontSize: HAPPIER_TYPE_SCALE.body.fontSize,
   lineHeight: HAPPIER_TYPE_SCALE.body.lineHeight,
+});
+/** A cause block's headline: the label step (lab o-fail `.cause1 .r-label`). */
+const CAUSE_TITLE_METRICS: HappierSurfaceStateQuietMetrics = Object.freeze({
+  fontSize: HAPPIER_TYPE_SCALE.label.fontSize,
+  lineHeight: HAPPIER_TYPE_SCALE.label.lineHeight,
+});
+/** A cause block's box (lab o-fail `.cause1`): the radius base, its insets and the gap between its lines. */
+const CAUSE_BLOCK_METRICS = Object.freeze({
+  radiusPx: HAPPIER_RADIUS_V1.lg,
+  paddingVerticalPx: HAPPIER_SPACE_STEPS.s12,
+  paddingHorizontalPx: HAPPIER_SPACE_STEPS.s14,
+  gapPx: HAPPIER_SPACE_STEPS.s4,
 });
 
 function isLiveModel(value: unknown): value is HappierSurfaceStateLive {
@@ -579,7 +602,8 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
     ? diagnosticText(props.diagnosticCode, props.diagnosticDetail)
     : null;
   // With Details the sentence, Details and the recovery all read in the body face, so the block has one type.
-  const textMetrics = details ? BLOCK_TEXT_METRICS : HAPPIER_STATE_LINE_METRICS.text;
+  const cause = props.lineAppearance === 'cause';
+  const textMetrics = details || cause ? BLOCK_TEXT_METRICS : HAPPIER_STATE_LINE_METRICS.text;
   const toggleProps: HappierDisclosureToggleProps = {
     testID: props.testID ? `${props.testID}-details-toggle` : undefined,
     label: bindings.detailsLabel,
@@ -594,7 +618,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   };
   const detailsToggle = details ? bindings.renderDetailsToggle
     ? bindings.renderDetailsToggle(toggleProps) : <HappierDisclosureToggle {...toggleProps} /> : null;
-  const roundAction = props.lineActionGlyph && props.action && !details && bindings.renderRoundAction
+  const roundAction = !cause && props.lineActionGlyph && props.action && !details && bindings.renderRoundAction
     ? bindings.renderRoundAction({
       action: props.action,
       glyph: props.lineActionGlyph,
@@ -626,7 +650,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
             // Under a block's sentence the recovery keeps its words' height (the shared hit area still reaches the
             // touch target), so the row sits close to the cause.
             style={({ hovered, pressed }) => ({
-              minHeight: details ? textMetrics.lineHeight : HAPPIER_STATE_LINE_METRICS.minHeightPx,
+              minHeight: details || cause ? textMetrics.lineHeight : HAPPIER_STATE_LINE_METRICS.minHeightPx,
               justifyContent: 'center',
               paddingHorizontal: LINE_ACTION_PADDING_PX,
               marginHorizontal: -LINE_ACTION_PADDING_PX,
@@ -647,6 +671,31 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   ) : (
     props.actionSlot
   ));
+  if (cause) {
+    return (
+      <View>
+        <View
+          testID={props.testID}
+          {...liveRegionProps}
+          style={{
+            backgroundColor: bindings.causeFill,
+            borderRadius: CAUSE_BLOCK_METRICS.radiusPx,
+            paddingVertical: CAUSE_BLOCK_METRICS.paddingVerticalPx,
+            paddingHorizontal: CAUSE_BLOCK_METRICS.paddingHorizontalPx,
+            gap: CAUSE_BLOCK_METRICS.gapPx,
+          }}
+        >
+          {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
+          {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+          {lineActions}
+          {details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
+            <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
+          ) : null}
+        </View>
+        {details ? null : diagnosticMarker}
+      </View>
+    );
+  }
   return (
     <View
       style={

@@ -103,8 +103,11 @@ export function ManagedOneOffMachineFlow(
     onPress: props.onBack,
     testID: 'managed-selection.back-to-ways',
   } : undefined, [selected, props.preset, props.onBack]);
-  // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind.
-  const [heading, setHeading] = React.useState<string | null>(null);
+  // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind. After a
+  // refusal it names the failure and its subtitle what that left behind (lab o-fail).
+  const [heading, setHeading] = React.useState<Readonly<{ title: string; subtitle?: string }> | null>(null);
+  const flowHeading = React.useCallback((title: string, subtitle?: string) => setHeading(current =>
+    current?.title === title && current.subtitle === subtitle ? current : { title, subtitle }), []);
   const { setChrome } = props;
   const step: (typeof ONE_OFF_STEPS)[number] = selected ? 'start' : 'where';
   // A preset already says where: it is the flow's only step, so it has no dots and no Back.
@@ -122,13 +125,13 @@ export function ManagedOneOffMachineFlow(
       title:
         step === 'where'
           ? t('managedOneOff.whereTitle')
-          : (heading ?? t('managedMachines.picker.newMachine')),
+          : (heading?.title ?? t('managedMachines.picker.newMachine')),
       subtitle:
         step === 'where'
           ? t('managedOneOff.whereSubtitle')
-          : props.startsSession
+          : heading?.subtitle ?? (props.startsSession
             ? t('managedOneOff.startSubtitleSend')
-            : t('managedOneOff.startSubtitle'),
+            : t('managedOneOff.startSubtitle')),
       dimensions: { size: 'md' },
       phonePresentation: 'sheet',
       scrollHost: 'bounded',
@@ -181,7 +184,7 @@ export function ManagedOneOffMachineFlow(
         {...(flow
           ? {
               sheetFooter: setStartFooter,
-              flowHeading: setHeading,
+              flowHeading,
             }
           : {})}
       />
