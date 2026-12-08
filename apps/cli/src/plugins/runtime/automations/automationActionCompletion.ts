@@ -28,12 +28,11 @@ export async function admitNativeActionCompletion(host: NativeActionCompletionHo
     notices.push(...selection.notices ?? []);
     selections.set(actionId, selection);
   }
-  const combined: ActionAutomationSelectionV1 = { status: 'ready', subjects: observation.subjectContexts ?? [], before: [],
-    after: [...selections.values()].flatMap(selection => selection.after) };
-  const privateMatching = combined.after.length ? await host.port.prepareMatching?.(combined, context) : undefined;
-  const admitted: { row: ActionAutomationSelectedTriggerV1; trigger: ActionAutomationTriggerReferenceV1;
-    evidence: AutomationActionOccurrenceEvidenceV1 }[] = [];
+  const candidatesByAction: { selection: ActionAutomationSelectionV1; evidence: AutomationActionOccurrenceEvidenceV1;
+    items: { row: ActionAutomationSelectedTriggerV1; trigger: ActionAutomationTriggerReferenceV1 }[] }[] = [];
   for (const [actionId, selection] of selections) {
+    let evidence: AutomationActionOccurrenceEvidenceV1 | undefined;
+    const items: { row: ActionAutomationSelectedTriggerV1; trigger: ActionAutomationTriggerReferenceV1 }[] = [];
     for (const selected of selection.after) {
       // Shared checks use the actor's existing consent row, as ordinary Action admission does.
       const reference = selected.consent ? selected.consent.status === 'current' ? selected.consent.row : undefined : selected;
@@ -42,10 +41,23 @@ export async function admitNativeActionCompletion(host: NativeActionCompletionHo
         actionIds: selected.actionIds, ...(selected.subject ? { subject: selected.subject } : {}) },
         declaration: { ...declaration, completesActionIds: [actionId] }, observation });
       if (!completion) continue;
-      const privateMatch = await matchActionAutomationTriggersV1({ ...selection, privateMatching }, completion, [selected]);
-      notices.push(...privateMatch.notices);
-      if (!privateMatch.matched.length) continue;
-      admitted.push({ row: selected, trigger: reference, evidence: completion });
+      evidence ??= completion;
+      items.push({ row: selected, trigger: reference });
+    }
+    if (evidence && items.length) candidatesByAction.push({ selection, evidence, items });
+  }
+  if (!candidatesByAction.length) return notices;
+  const combined: ActionAutomationSelectionV1 = { status: 'ready', subjects: observation.subjectContexts ?? [], before: [],
+    after: candidatesByAction.flatMap(group => group.items.map(item => item.row)) };
+  const privateMatching = await host.port.prepareMatching?.(combined, context);
+  const admitted: { row: ActionAutomationSelectedTriggerV1; trigger: ActionAutomationTriggerReferenceV1;
+    evidence: AutomationActionOccurrenceEvidenceV1 }[] = [];
+  for (const { selection, evidence, items } of candidatesByAction) {
+    const privateMatch = await matchActionAutomationTriggersV1({ ...selection, privateMatching }, evidence, items.map(item => item.row));
+    notices.push(...privateMatch.notices);
+    const matchedRows = new Set(privateMatch.matched);
+    for (const item of items) {
+      if (matchedRows.has(item.row)) admitted.push({ ...item, evidence });
     }
   }
   const evidence = admitted[0]?.evidence;

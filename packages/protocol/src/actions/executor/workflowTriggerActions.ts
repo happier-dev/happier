@@ -73,7 +73,6 @@ import { admitActionAgentStartV1, isActionCallerOwnSessionV1, resolveActionAgent
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import type { AutomationRunLifecycleSource } from '../../automations/automationRunLifecycle.js';
 import { ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../../machines/managed/actionsV1.js';
-import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import type { ManagedMachineV1 } from '../../machines/managed/managedMachineV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '../actionExecutionResult.js';
@@ -1285,8 +1284,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         return { sets: [await projection(row)], triggerDefinition: await eventDefinition(row, input.triggerId) };
       }
       if ('review' in input) {
-        if (caller?.authority !== 'present_user' || isWorkflowTriggerAgentCallerV1(caller)
-          || (caller.actionCaller !== undefined && caller.actionCaller.kind !== 'host')) refuse('present_user_required');
         const row = await read(input.automationId);
         if (!row.templateCiphertext || !await deps.requiresLegacyReview?.(row) || !deps.convertLegacy) refuseInput('legacy_conversion_review_invalid');
         return { sets: [await projection(row, await deps.convertLegacy(row, caller))] };
@@ -1538,14 +1535,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       let current: Awaited<ReturnType<typeof opened>>;
       let reviewedProject: WorkflowProjectTargetV1 | undefined;
       if (input.confirmLegacyConversion) {
-        const directUser = caller?.authority === 'present_user' && !isWorkflowTriggerAgentCallerV1(caller)
-          && (caller.actionCaller === undefined || caller.actionCaller.kind === 'host')
-          && caller.bypassApprovals !== true && caller.presentUserApproval === undefined;
-        const proof = caller?.presentUserApproval;
-        const approvedRequest = caller?.authority === 'present_user' && caller.bypassApprovals === true
-          && proof?.actionId === 'workflow.trigger.update' && proof.requestId === caller.actionRequestId
-          && proof.inputDigest === computeActionInputApprovalDigestV1('workflow.trigger.update', input);
-        if (!directUser && !approvedRequest) refuse('present_user_required');
         if (!row.templateCiphertext || !await deps.requiresLegacyReview?.(row)
           || input.patch.target?.kind !== 'inline' || !input.patch.project) refuseInput('legacy_conversion_review_invalid');
         const sessionId = readAutomationTemplateStoredEnvelopeV1(row.templateCiphertext)?.legacyExistingSessionId;

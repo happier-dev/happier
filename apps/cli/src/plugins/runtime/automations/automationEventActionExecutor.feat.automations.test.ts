@@ -2007,7 +2007,8 @@ it.each([
   if (!privateAvailable) {
     expect(result).toMatchObject({ ok: false, errorCode: 'automation_event_host_evidence_unavailable',
       automationNotices: [expect.objectContaining({ code: 'action_automation_skipped',
-        automationId: row.automationId, triggerId: row.triggerId, reason: 'content_unavailable' })] });
+        automationId: row.automationId, triggerId: row.triggerId, reason: 'automationNotFound' })] });
+    expect(privateReads).toBe(1);
     expect(admitted).toEqual([]);
     return;
   }
@@ -2034,6 +2035,7 @@ it.each([
     occurrenceId: 'another-receipt-terminal', occurredAt: 100, observationReceivedAt: 101, payload: {}, definitions: [],
   } });
   expect(admitted).toHaveLength(1);
+  expect(privateReads).toBe(2);
 });
 
 it.each([

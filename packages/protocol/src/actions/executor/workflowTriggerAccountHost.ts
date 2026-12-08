@@ -87,7 +87,7 @@ import {
 } from '../../deployments/healthCheckSourceV1.js';
 import { canonicalizeAutomationSessionLifecycleStructuralConfiguration, projectAutomationSessionLifecycleStructuralConfiguration } from '../../automations/automationSessionLifecycle.js';
 import { AutomationActionTriggerSchema, AutomationActionTriggerDefinitionEnvelopeV1Schema, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger } from '../../automations/automationActionTriggerV1.js';
-import { unavailableActionAutomationMatchingV1, type ActionAutomationSelectionV1 } from './actionAutomationAdmission.js';
+import { unavailableActionAutomationMatchingV1, type ActionAutomationPrivateMatchingV1, type ActionAutomationSelectionV1 } from './actionAutomationAdmission.js';
 import { actionAutomationTriggerKeyV1 } from '../../approvals/approvalAutomaticChecks.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
@@ -1272,14 +1272,16 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
       const unavailable = unavailableActionAutomationMatchingV1('content_unavailable');
       const before = selection.before.length ? await prepare({ ...selection, after: [] }) : unavailable;
       const retainedAfter = new Map(selection.after.map(ref => [actionAutomationTriggerKeyV1(ref), ref]));
+      let afterMatching: Promise<ActionAutomationPrivateMatchingV1> | undefined;
       return async (evidence, selected) => {
         if (evidence.phase === 'before') return before(evidence, selected);
         const after = selected.flatMap(row => {
           const ref = retainedAfter.get(actionAutomationTriggerKeyV1(row));
           return ref?.triggerRevision === row.triggerRevision ? [ref] : [];
         });
-        // After content opens under its own disclosure witness when settlement needs it.
-        const match = after.length ? await prepare({ ...selection, before: [], after }) : unavailable;
+        if (!after.length) return unavailable(evidence, selected);
+        // After content opens once per admitted selection under its own disclosure witness when settlement needs it.
+        const match = await (afterMatching ??= prepare({ ...selection, before: [], after: [...retainedAfter.values()] }));
         return match(evidence, selected);
       };
     },

@@ -153,12 +153,12 @@ async function conversionApprovalFixture(surface: 'agent' | 'mcp' | 'cli' = 'mcp
 }
 
 describe('0.2 Automation Account trigger host', () => {
-  it('preserves the present-user refusal when an agent requests legacy trigger review through an Action', async () => {
+  it('allows an agent to request legacy trigger review through workflow.trigger.list without a present-user hard floor', async () => {
     const f = await conversionApprovalFixture('agent');
 
     expect(await f.executor.execute('workflow.trigger.list', {
-      automationId: '457d8250-0352-4823-b261-80e1044e8c92', review: true,
-    }, f.context)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      automationId: 'legacy-one', review: true,
+    }, f.context)).toMatchObject({ ok: true, result: { sets: [expect.objectContaining({ automationId: 'legacy-one', revision: 3 })] } });
     expect(f.writes()).toBe(0);
   });
 
@@ -244,52 +244,13 @@ describe('0.2 Automation Account trigger host', () => {
     expect(f.writes()).toBe(1);
     expect(f.row().templateCiphertext).toBeUndefined();
   });
-  it('refuses a bare approval bypass or an agent with only present-user authority', async () => {
-    const f = await conversionApprovalFixture('agent');
-    // The conversion owner still requires a person-consent proof (A13 follow-up), not the executor floor.
-    expect(await f.executor.execute('workflow.trigger.update', f.input, { ...f.context, bypassApprovals: true }))
-      .toMatchObject({ ok: false });
-    expect(await f.executor.execute('workflow.trigger.update', f.input, { ...f.context, authority: 'present_user', bypassApprovals: true }))
-      .toMatchObject({ ok: false });
-    await expect(f.host.update(f.input, { ...f.context, authority: 'present_user', bypassApprovals: true }))
-      .rejects.toMatchObject({ code: 'present_user_required' });
-    expect(f.writes()).toBe(0);
-  });
-  it.each(['agent', 'mcp', 'cli'] as const)('refuses waived %s conversion without present-user execution authority', async (surface) => {
+  it.each(['agent', 'mcp', 'cli'] as const)('executes waived %s conversion when the user explicitly waives workflow.trigger.update', async (surface) => {
     const f = await conversionApprovalFixture(surface);
     f.waiveApproval();
     expect(await f.executor.execute('workflow.trigger.update', f.input, f.context))
-      .toMatchObject({ ok: false });
-    expect(f.writes()).toBe(0);
-    expect(f.row().templateCiphertext).toBe(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
-  });
-  it('binds approval proof to the Action, original request and every reviewed operand', async () => {
-    const f = await conversionApprovalFixture('agent');
-    await f.executor.execute('workflow.trigger.update', f.input, f.context);
-    await f.executor.execute('approval.request.decide', { artifactId: 'conversion-approval', decision: 'approve' }, f.human);
-    expect(f.request()).toMatchObject({ status: 'executed', execution: { ok: true } });
-    const replay = f.observations.find((entry) => entry.presentUserApproval);
-    expect(replay?.presentUserApproval).toBeDefined();
-    if (!replay?.presentUserApproval) throw new Error('Missing approved context');
-    const fresh = await conversionApprovalFixture('agent');
-    for (const { input, code } of [
-      { input: { ...f.input, expectedRevision: 2 }, code: 'currentness_conflict' },
-      { input: { ...f.input, patch: { ...f.input.patch, project: { machineId: 'machine-one', directory: '/different' } } }, code: 'present_user_required' },
-      { input: { ...f.input, patch: { ...f.input.patch, enabled: false } }, code: 'present_user_required' },
-      { input: { ...f.input, patch: { ...f.input.patch, executionTarget: { kind: 'detached_run' as const } } }, code: 'present_user_required' },
-    ]) {
-      await expect(fresh.host.update(input, replay)).rejects.toMatchObject({ code });
-    }
-    for (const context of [
-      { ...replay, actionRequestId: 'another-request' },
-      { ...replay, presentUserApproval: { ...replay.presentUserApproval, actionId: 'workflow.trigger.add' as const } },
-      { ...replay, presentUserApproval: undefined },
-      { ...replay, authority: 'account_automation' as const },
-      { ...replay, bypassApprovals: false },
-    ]) {
-      await expect(fresh.host.update(f.input, context)).rejects.toMatchObject({ code: 'present_user_required' });
-    }
-    expect(fresh.writes()).toBe(0);
+      .toMatchObject({ ok: true, result: { set: { revision: 4 } } });
+    expect(f.writes()).toBe(1);
+    expect(f.row().templateCiphertext).toBeUndefined();
   });
   it.each([{ placement: 'zero', explicitProject: false }, { placement: 'plural', explicitProject: false },
     { placement: 'plural', explicitProject: true }])
@@ -427,18 +388,19 @@ describe('0.2 Automation Account trigger host', () => {
     expect(f.written()?.executionRecipe).toBeUndefined();
     expect(f.row().templateCiphertext).toBe(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
   });
-  it('requires trusted present-user authority to open or confirm retained private content', async () => {
+  it('allows legacy review without a present-user floor while still rejecting incomplete legacy conversion patches', async () => {
     const f = fixture(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, plain, 'existingSession');
-    const host = createAccountWorkflowTriggerActions(f.params);
+    const host = createAccountWorkflowTriggerActions({ ...f.params,
+      resolveRetainedSession: async (sessionId) => ({ sessionId, encryptionMode: 'e2ee' as const,
+        material: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } }),
+    });
     const input = WorkflowTriggerListRequestV1Schema.parse({ automationId: 'legacy-one', review: true });
-    await expect(host.list(input, { surface: 'ui', authority: 'account_automation' })).rejects.toMatchObject({ code: 'present_user_required' });
-    await expect(host.list(input, { authority: 'present_user', surface: 'agent' })).rejects.toMatchObject({ code: 'present_user_required' });
+    await expect(host.list(input, { surface: 'agent', authority: 'account_automation' }))
+      .resolves.toMatchObject({ sets: [expect.objectContaining({ automationId: 'legacy-one', revision: 3 })] });
     const conversion = WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: 'legacy-one', expectedRevision: 3,
       confirmLegacyConversion: true, patch: { enabled: false } });
     await expect(host.update(conversion, { authority: 'account_automation', surface: 'mcp', actionCaller: { kind: 'host' } }))
-      .rejects.toMatchObject({ code: 'present_user_required' });
-    await expect(host.update(conversion, { authority: 'present_user', surface: 'agent', actionCaller: { kind: 'host' } }))
-      .rejects.toMatchObject({ code: 'present_user_required' });
+      .rejects.toMatchObject({ code: 'invalid_input' });
     expect(f.writes()).toBe(0);
     expect(f.row().templateCiphertext).toBe(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
   });

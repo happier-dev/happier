@@ -2054,7 +2054,7 @@ function connectionRows(input: Readonly<{
       transportOrigin: input.transportOrigin,
       transport,
       overlapSafety: input.setup.overlapSafety,
-      replayContinuity: input.setup.replayContinuity,
+      replayContinuity: resolveSelectedTransportReplayContinuity(input.createInput.selectedTransport, input.setup),
       ...providerDeclaredConnectionCapabilities(input.setup),
       // The provider-authenticated shared-endpoint delivery truth. It is a
       // Channels fact rather than opaque provider configuration because the
@@ -2284,10 +2284,18 @@ function assertProviderExecutionOrigin(input: Readonly<{
   );
 }
 
+function resolveSelectedTransportReplayContinuity(
+  selectedTransport: ConversationConnectionCreateInputV1['selectedTransport'],
+  setup: ConversationProviderSetupResultV1,
+): ConversationProviderSetupResultV1['replayContinuity'] {
+  return selectedTransport === 'durablePush' ? 'none' : setup.replayContinuity;
+}
+
 function assertProviderSetupTransportFacts(
   setup: ConversationProviderSetupResultV1,
 ): void {
   const hasDurablePush = setup.supportedTransports.includes('durablePush');
+  const onlyDurablePush = hasDurablePush && setup.supportedTransports.length === 1;
   if (!setup.supportedTransports.includes(setup.recommendedTransport)) {
     throw pluginError(
       'channels_connection_setup_result_invalid',
@@ -2296,7 +2304,7 @@ function assertProviderSetupTransportFacts(
   }
   if (hasDurablePush && (
     setup.overlapSafety !== 'safe'
-    || setup.replayContinuity !== 'none'
+    || (onlyDurablePush && setup.replayContinuity !== 'none')
     || setup.webhookContributionRef === undefined
   )) {
     throw pluginError(
@@ -2509,7 +2517,10 @@ export async function prepareConversationConnectionForInvocation(
     kind: 'ready',
     ...transportSelection,
     overlapSafety: prepared.setup.overlapSafety,
-    replayContinuity: prepared.setup.replayContinuity,
+    replayContinuity: resolveSelectedTransportReplayContinuity(
+      transportSelection.recommendedTransport,
+      prepared.setup,
+    ),
     ...providerDeclaredConnectionCapabilities(prepared.setup),
     ...(prepared.setup.sharedEndpointInputModes === undefined
       ? {}
@@ -5647,7 +5658,7 @@ function isCheckpointCompatibleTransfer(input: Readonly<{
     })
     && own(input.current.payload, 'providerConfigVersion') === input.setup.providerConfigVersion
     && own(input.current.payload, 'replayContinuity') === 'checkpointed'
-    && input.setup.replayContinuity === 'checkpointed'
+    && resolveSelectedTransportReplayContinuity(input.transferInput.selectedTransport, input.setup) === 'checkpointed'
     // Equality of the retained selection and requested immutable generation
     // makes this one exact current role the incumbent and replacement poll ABI.
     && input.provider.observationsPoll !== undefined;
@@ -5695,7 +5706,10 @@ function transferConnectionValue(input: Readonly<{
           webhookSourceInstanceId: input.webhookEndpoint.webhookSourceInstanceId,
         },
       overlapSafety: input.prepared.setup.overlapSafety,
-      replayContinuity: input.prepared.setup.replayContinuity,
+      replayContinuity: resolveSelectedTransportReplayContinuity(
+        input.transferInput.selectedTransport,
+        input.prepared.setup,
+      ),
       ...providerDeclaredConnectionCapabilities(input.prepared.setup),
       ...(input.prepared.setup.sharedEndpointInputModes === undefined
         ? {}

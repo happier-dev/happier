@@ -3080,6 +3080,23 @@ async function dispatchNewSessionRotation(input: Readonly<{
 }>): Promise<IngressCheckpointOutcome> {
   const target = input.obligation.value.payload.target;
   if (target === null || target.kind !== 'session' || target.newSession === null) return 'unsettled';
+  let obligation = input.obligation;
+  const retryRotation = (
+    reason?: string,
+    details: Readonly<Record<string, unknown>> = {},
+  ): Promise<IngressCheckpointOutcome> => {
+    if (reason !== undefined) {
+      input.context.services.logger.warn('[Channels] /new rotation deferred for retry', {
+        obligationId: obligation.row.rowId,
+        connectionId: input.connectionId,
+        bindingId: input.bindingId,
+        attemptCount: obligation.value.payload.lifecycle.attemptCount,
+        reason,
+        ...details,
+      });
+    }
+    return retryIngressObligation({ context: input.context, obligation });
+  };
   const shell = ingressShell({ kind: 'fullText', observation: input.observation });
   const commandOccurrenceId = shell.occurrenceId;
   const authorityBeforeSpawn = input.firstAuthority ?? await readCurrentRotationAuthority({
@@ -3089,17 +3106,18 @@ async function dispatchNewSessionRotation(input: Readonly<{
     bindingId: input.bindingId,
     obligation: input.obligation.value,
   });
-  if (authorityBeforeSpawn === undefined) return 'unsettled';
+  if (authorityBeforeSpawn === undefined) return retryRotation('authority_before_spawn_unavailable');
   const creationKey = createConversationNewSessionCreationKey({ bindingId: input.bindingId, commandOccurrenceId });
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  let obligation = input.obligation;
   const bindingBeforeSpawn = authorityBeforeSpawn.bindings[0]?.value.payload;
   let attestedContext: Readonly<{ externalPrincipalId: string; sourceMessageId: string }> | undefined;
   if (bindingBeforeSpawn?.parentBindingId !== undefined && bindingBeforeSpawn.target.kind === 'session'
     && bindingBeforeSpawn.allowedPrincipalIds.length === 1 && shell.actor.kind === 'human'
     && shell.actor.principalId === bindingBeforeSpawn.allowedPrincipalIds[0]) {
     const session = await input.context.services.sessions.get(bindingBeforeSpawn.target.sessionId, { signal: input.context.signal });
-    if (session === null) return 'unsettled';
+    if (session === null) {
+      return retryRotation('attested_parent_session_unavailable', { sessionId: bindingBeforeSpawn.target.sessionId });
+    }
     const summary = await session.summary({ signal: input.context.signal });
     assertNotAborted(input.context.signal);
     // Audience starts also have a router parent. Only the protected Session
@@ -3133,7 +3151,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
   // this occurrence, so the rotation stays unsettled and its checkpoint does
   // not advance.
   if (isPluginActionApprovalRequestCreated(spawned) || spawned.type !== 'success') {
-    if (reportChannelSessionSpawnRefusal(input.context, spawned).retryable) return 'unsettled';
+    if (reportChannelSessionSpawnRefusal(input.context, spawned).retryable) return retryRotation();
     return await settleNewSessionTerminal({
       context: input.context,
       obligation: input.obligation,
@@ -3147,7 +3165,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
     signal: input.context.signal,
   });
   assertNotAborted(input.context.signal);
-  if (baseline.kind !== 'ready') return 'unsettled';
+  if (baseline.kind !== 'ready') {
+    return retryRotation('baseline_not_ready', { sessionId: spawned.sessionId, baselineKind: baseline.kind });
+  }
 
   let current = await readCurrentRotationAuthority({
     context: input.context,
@@ -3156,9 +3176,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
     bindingId: input.bindingId,
     obligation: input.obligation.value,
   });
-  if (current === undefined) return 'unsettled';
+  if (current === undefined) return retryRotation('rotation_authority_unavailable', { sessionId: spawned.sessionId });
   let currentBinding = current.bindings[0];
-  if (currentBinding === undefined) return 'unsettled';
+  if (currentBinding === undefined) return retryRotation('rotation_binding_unavailable', { sessionId: spawned.sessionId });
   const frontierRowId = createConversationSessionProjectionFrontierRowId(input.bindingId);
   let frontier = asSessionProjectionFrontier(readStateRow(await collection.get(
     frontierRowId,
@@ -5214,6 +5234,14 @@ async function settleFailedIngressDueWork(input: Readonly<{
   if (current.value.payload.lifecycle.phase === 'blocked') return 'checkpointSafe';
   if (current.value.payload.lifecycle.phase === 'heldForBotPause') throw input.error;
   if (current.value.payload.lifecycle.phase !== 'attempting') return 'unsettled';
+  if (isPluginError(input.error) && !input.error.retryable) {
+    await putIngressObligationLifecycle({
+      context: input.context,
+      obligation: current,
+      value: blockedIngressObligationValue({ obligation: current.value, now: Date.now() }),
+    });
+    return 'checkpointSafe';
+  }
   // Retain a stop attempt: retryDue would authorize another non-idempotent
   // cancellation. Its existing recovery deadline resumes custody only.
   const value = current.value.payload.target?.kind === 'session' && current.value.payload.target.stop === true

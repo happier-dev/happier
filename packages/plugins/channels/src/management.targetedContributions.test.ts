@@ -22,6 +22,7 @@ import {
 } from './collections.js';
 import { convergeConversationConnectionWebhookEndpointTarget } from './connectionWebhookEndpoint.js';
 import { createIngressSupervisor } from './checkpointedPollSupervisor.js';
+import { deriveConversationCheckpointRowId } from './ingress.js';
 import {
   createConversationConnectionForInvocation,
   manageSessionPullRequestBindingForInvocation,
@@ -4456,6 +4457,159 @@ describe('transferConversationConnectionForInvocation desired target recovery', 
     expect(fixture.endpoint.state.target).toEqual(nextMaterialization);
     expect(fixture.collection.rows.get(fixture.input.connectionId)).toMatchObject({ revision: 7,
       value: { payload: { authorityEpoch: 6, pendingOldTransportStop: null, pollFailure: null } },
+    });
+  });
+
+  it('preserves checkpoint cursor handoff on exact same-generation pull-to-pull transfer for dual-transport pull+push setup while keeping durablePush non-replayable', async () => {
+    const pullCollection = createMutableConnectionStateCollection();
+    const stopInputs: unknown[] = [];
+    const dualTransportSetup = transferProviderExecutor({
+      supportedTransports: ['checkpointedPull', 'durablePush'],
+      recommendedTransport: 'checkpointedPull',
+      replayContinuity: 'checkpointed',
+      stopInputs,
+      stopOrigins: [],
+      replacementMaterialization: OLD_ORIGIN.materializationRef,
+    });
+    const createContext = transferContext({ stateCollection: pullCollection, provider: dualTransportSetup });
+
+    // 1. Prepare and create a pull connection from a GitHub App-shaped dual-transport setup.
+    await expect(prepareConversationConnectionForInvocation({
+      providerSelection,
+      providerSetupInput: { repository: 'acme/widgets' },
+      credentialRef: null,
+    }, createContext)).resolves.toMatchObject({
+      kind: 'ready',
+      supportedTransports: ['checkpointedPull', 'durablePush'],
+      recommendedTransport: 'checkpointedPull',
+      overlapSafety: 'safe',
+      replayContinuity: 'checkpointed',
+    });
+
+    const createdPull = await createConversationConnectionForInvocation({
+      providerSelection,
+      providerSetupInput: { repository: 'acme/widgets' },
+      credentialRef: null,
+      selectedTransport: 'checkpointedPull',
+    }, createContext);
+    expect(createdPull).toMatchObject({ kind: 'created' });
+    if (createdPull.kind !== 'created') throw new Error('Expected created pull connection');
+    const pullConnectionRow = pullCollection.rows.get(createdPull.connectionId);
+    expect(pullConnectionRow?.value).toMatchObject({
+      payload: {
+        transport: { kind: 'checkpointedPull' },
+        overlapSafety: 'safe',
+        replayContinuity: 'checkpointed',
+        historyGap: null,
+      },
+    });
+
+    // Seed an existing poll checkpoint cursor at authorityEpoch 1.
+    const routingIdentityKey = (pullConnectionRow!.value.payload as Readonly<{ routingIdentityKey: string }>).routingIdentityKey;
+    const checkpointId = await deriveConversationCheckpointRowId({
+      connectionId: createdPull.connectionId,
+      routingIdentityKey,
+    });
+    const savedCursor = { v: 1, updatedAt: '2026-12-07T12:00:00Z', lastCommentId: '9001' };
+    pullCollection.rows.set(checkpointId, {
+      rowId: checkpointId,
+      revision: 1,
+      value: {
+        [CHANNEL_STATE_FIELD.id]: checkpointId,
+        [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.checkpoint,
+        [CHANNEL_STATE_FIELD.version]: 1,
+        [CHANNEL_STATE_FIELD.connectionId]: createdPull.connectionId,
+        [CHANNEL_STATE_FIELD.createdAt]: 1_000,
+        [CHANNEL_STATE_FIELD.updatedAt]: 1_000,
+        payload: {
+          authorityEpoch: 1,
+          opaqueToken: savedCursor,
+          nextPollNotBeforeMs: null,
+        },
+      },
+    });
+
+    // Exact same-generation pull -> pull transfer onto a new machine preserves cursor and avoids a false historyGap.
+    const nextPullProvider = transferProviderExecutor({
+      supportedTransports: ['checkpointedPull', 'durablePush'],
+      recommendedTransport: 'checkpointedPull',
+      replayContinuity: 'checkpointed',
+      stopInputs,
+      stopOrigins: [],
+      replacementMaterialization: REPLACEMENT_MATERIALIZATION,
+    });
+    const transferredPull = await transferConversationConnectionForInvocation({
+      connectionId: createdPull.connectionId,
+      expectedRevision: 1,
+      expectedAuthorityEpoch: 1,
+      providerSelection,
+      providerSetupInput: { repository: 'acme/widgets' },
+      credentialRef: null,
+      selectedTransport: 'checkpointedPull',
+    }, transferContext({ stateCollection: pullCollection, provider: nextPullProvider }));
+    expect(transferredPull).toMatchObject({
+      kind: 'transferred',
+      connectionId: createdPull.connectionId,
+      authorityEpoch: 2,
+    });
+    expect(pullCollection.rows.get(createdPull.connectionId)?.value).toMatchObject({
+      payload: {
+        authorityEpoch: 2,
+        transport: { kind: 'checkpointedPull' },
+        replayContinuity: 'checkpointed',
+        historyGap: null,
+      },
+    });
+    expect(pullCollection.rows.get(checkpointId)).toMatchObject({
+      revision: 2,
+      value: {
+        payload: {
+          authorityEpoch: 2,
+          opaqueToken: savedCursor,
+        },
+      },
+    });
+
+    // 2. Selecting durablePush from the same dual-transport setup persists replayContinuity: 'none' and records a historyGap.
+    const pushEndpoint = webhookEndpointBoundary({ connectionId: createdPull.connectionId, collection: pullCollection });
+    const pushEndpointActions = vi.fn(async (actionId: string, actionInput: unknown) => {
+      if (actionId === 'plugin.webhook.endpoint.checkCorrespondence') {
+        return { kind: 'ready', webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, revision: 1 };
+      }
+      return await pushEndpoint.execute(actionId, actionInput);
+    });
+    const transferredPush = await transferConversationConnectionForInvocation({
+      connectionId: createdPull.connectionId,
+      expectedRevision: 2,
+      expectedAuthorityEpoch: 2,
+      providerSelection,
+      providerSetupInput: { repository: 'acme/widgets' },
+      credentialRef: null,
+      selectedTransport: 'durablePush',
+      endpointContinuation: {
+        connectionId: createdPull.connectionId,
+        webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID,
+      },
+    }, transferContext({
+      stateCollection: pullCollection,
+      provider: nextPullProvider,
+      execute: pushEndpointActions,
+    }));
+    expect(transferredPush).toMatchObject({
+      kind: 'transferred',
+      connectionId: createdPull.connectionId,
+      authorityEpoch: 3,
+    });
+    expect(pullCollection.rows.get(createdPull.connectionId)?.value).toMatchObject({
+      payload: {
+        authorityEpoch: 3,
+        transport: {
+          kind: 'durablePush',
+          webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID,
+        },
+        replayContinuity: 'none',
+        historyGap: { reason: 'providerHistoryUnavailable' },
+      },
     });
   });
 });

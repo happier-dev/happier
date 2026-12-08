@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listVoiceToolActionSpecs } from './actionSpecs.js';
+import { hasInputDependentAgentApprovalDefaultV1, isAgentInitiatedApprovalRequiredByDefault, isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 
 it('opens boundary Resume content only for automation or a private project restriction', () => {
   const input = { mode: 'boundary', runId: '11111111-1111-4111-8111-111111111111', expectedRevision: 2 };
@@ -42,4 +44,34 @@ it('elicits each revision in the owner’s format rather than confusing definiti
     .toMatchObject({ widget: 'number', required: true });
   expect(getActionSpec('workflow.run.invocations.publish_draft').inputHints?.fields.find(field => field.path === 'expectedContentRevision'))
     .toMatchObject({ widget: 'text', required: true });
+});
+
+it("defaults mutating Workflow Run control actions to user-waivable agent/MCP approval while keeping UI and CLI direct", () => {
+  const emptySettings = ActionsSettingsV1Schema.parse({ v: 1 });
+  const runId = "11111111-1111-4111-8111-111111111111";
+
+  for (const actionId of ["workflow.run.pause", "workflow.run.cancel"] as const) {
+    const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ["agent", "mcp"] } });
+    expect(isAgentInitiatedApprovalRequiredByDefault(actionId)).toBe(true);
+    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "agent", authority: "account_automation" })).toBe(true);
+    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "mcp", authority: "account_automation" })).toBe(true);
+    expect(isApprovalRequiredByActionsSettings(actionId, waived, { surface: "agent", authority: "account_automation" })).toBe(false);
+    expect(isApprovalRequiredByActionsSettings(actionId, waived, { surface: "mcp", authority: "account_automation" })).toBe(false);
+    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "ui", authority: "present_user" })).toBe(false);
+    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "cli", authority: "present_user" })).toBe(false);
+  }
+
+  const recoverInput = { mode: "recover" as const, runId, expectedRevision: 2, invocations: [] };
+  const boundaryInput = { mode: "boundary" as const, runId, expectedRevision: 2 };
+  const waivedResume = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { "workflow.run.resume": ["agent", "mcp"] } });
+  expect(hasInputDependentAgentApprovalDefaultV1("workflow.run.resume", { surface: "agent" })).toBe(true);
+  expect(hasInputDependentAgentApprovalDefaultV1("workflow.run.resume", { surface: "mcp" })).toBe(true);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "agent", authority: "account_automation" }, undefined, undefined, recoverInput)).toBe(true);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "mcp", authority: "account_automation" }, undefined, undefined, recoverInput)).toBe(true);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", waivedResume, { surface: "agent", authority: "account_automation" }, undefined, undefined, recoverInput)).toBe(false);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", waivedResume, { surface: "mcp", authority: "account_automation" }, undefined, undefined, recoverInput)).toBe(false);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "agent", authority: "account_automation" }, undefined, undefined, boundaryInput)).toBe(false);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "mcp", authority: "account_automation" }, undefined, undefined, boundaryInput)).toBe(false);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "ui", authority: "present_user" }, undefined, undefined, recoverInput)).toBe(false);
+  expect(isApprovalRequiredByActionsSettings("workflow.run.resume", emptySettings, { surface: "cli", authority: "present_user" }, undefined, undefined, recoverInput)).toBe(false);
 });

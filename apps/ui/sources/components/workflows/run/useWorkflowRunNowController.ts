@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunStartRequestV1, type WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -276,17 +277,63 @@ function admissionStateFor(lifetime: ActiveServerAccountScopeLifetime) {
 
 const EMPTY_ADMISSION_STATE = createAdmissionState();
 
+function parseWorkflowRunStartResult(value: unknown): WorkflowRunStartResultV1 {
+    if (value && typeof value === 'object' && !Array.isArray(value)
+        && 'ok' in value && (value as { ok?: unknown }).ok === true
+        && 'result' in value) {
+        return WorkflowRunStartResultV1Schema.parse((value as { result: unknown }).result);
+    }
+    return WorkflowRunStartResultV1Schema.parse(value);
+}
+
+function isUnknownWorkflowStartError(error: unknown): boolean {
+    return error instanceof WorkflowActionError
+        && (error.code === 'workflow_outcome_unresolved' || isActionOutcomeUnknownErrorCodeV1(error.rawCode));
+}
+
+function isUnparsedStartResponseError(error: unknown): boolean {
+    return error instanceof WorkflowActionError && error.rawCode === 'invalid_action_output';
+}
+
+async function readAdmittedWorkflowRun(
+    runId: string,
+    lifetime: ActiveServerAccountScopeLifetime,
+): Promise<WorkflowRunStartResultV1 | null> {
+    try {
+        const detail = await callWorkflowAction({
+            actionId: 'workflow.run.get',
+            input: { runId, includeUsage: false },
+            parseResult: (value) => WorkflowRunGetResultV1Schema.parse(value),
+            fallbackMessage: 'Workflow admission outcome unavailable',
+            accountLifetime: lifetime,
+        });
+        return detail.run.id === runId ? { run: detail.run, admission: 'existing' } : null;
+    } catch {
+        return null;
+    }
+}
+
 async function startWorkflowRun(request: PreparedWorkflowRunNowRequest, accountLifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunStartResultV1> {
     // Dispatch and failure mapping stay at the one shared workflow Action seam.
-    const result = await callWorkflowAction({
-        actionId: 'workflow.run.start',
-        input: request.input,
-        parseResult: (value) => WorkflowRunStartResultV1Schema.parse(value),
-        fallbackMessage: 'Workflow run request failed',
-        accountLifetime,
-        ...(request.context === undefined ? {} : { context: request.context }),
-    });
-    return result;
+    try {
+        const result = await callWorkflowAction({
+            actionId: 'workflow.run.start',
+            input: request.input,
+            parseResult: parseWorkflowRunStartResult,
+            fallbackMessage: 'Workflow run request failed',
+            accountLifetime,
+            ...(request.context === undefined ? {} : { context: request.context }),
+        });
+        return result;
+    } catch (error) {
+        // When Start admitted the Run on Home but the output boundary rejected the response
+        // shape, confirm the admitted Run read-only rather than surfacing a generic refusal.
+        if (isUnparsedStartResponseError(error) && accountLifetime.isCurrent()) {
+            const admitted = await readAdmittedWorkflowRun(request.input.runId, accountLifetime);
+            if (admitted) return admitted;
+        }
+        throw error;
+    }
 }
 
 function unresolvedAdmission(): WorkflowActionError {
@@ -425,14 +472,14 @@ export function useWorkflowRunNowController(
                     syncReliabilityTelemetry.record('ui.workflowRun.dispatch', { runId: submitted.input.runId });
                     try { return await startWorkflowRun(submitted, requestLifetime); }
                     catch (error) {
-                        if (error instanceof WorkflowActionError && error.code === 'workflow_outcome_unresolved') {
+                        if (isUnknownWorkflowStartError(error)) {
                             admission.unresolved = true;
                         }
                         throw error;
                     }
                 },
                 recoverUnknownOutcome: {
-                    isUnknown: (error) => error instanceof WorkflowActionError && error.code === 'workflow_outcome_unresolved',
+                    isUnknown: isUnknownWorkflowStartError,
                     reconcile: async (lifetime) => {
                         admission.unresolved = true;
                         if (submitted === null) throw unresolvedAdmission();

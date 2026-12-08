@@ -244,6 +244,9 @@ describe('GitHub Channel Actions', () => {
       integrationPrincipal: { id: '230', label: 'acme[bot]' },
       providerConfig: { githubAppInstallationId: '606' },
       supportedTransports: ['checkpointedPull', 'durablePush'],
+      recommendedTransport: 'checkpointedPull',
+      overlapSafety: 'safe',
+      replayContinuity: 'checkpointed',
     });
     await expect(setupGithubChannels({ repository: 'acme/other', credentialRef: GITHUB_ACCOUNT }, context))
       .rejects.toMatchObject({ code: 'github_repository_unavailable' });

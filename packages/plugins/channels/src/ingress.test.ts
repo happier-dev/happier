@@ -8550,52 +8550,234 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
   });
 
   it('keeps concurrent pending /new commands independently replayable without a binding claim', async () => {
-    let spawnCount = 0;
-    const harness = createIngressHarness({
-      execute: async (actionId) => {
-        if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
-        spawnCount += 1;
-        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
-      },
-    });
-    setBindingNewSessionEnabled(harness.rows);
-    const first = observation({
-      messageRevision: 'edit:1',
-      occurrenceId: 'telegram:update:9001',
-      messageText: '/new first',
-    });
-    const competing = observation({
-      messageRevision: 'edit:2',
-      occurrenceId: 'telegram:update:9002',
-      messageText: '/new competing',
-    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000);
+      let spawnCount = 0;
+      const harness = createIngressHarness({
+        execute: async (actionId) => {
+          if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+          spawnCount += 1;
+          return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        },
+      });
+      setBindingNewSessionEnabled(harness.rows);
+      const first = observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9001',
+        messageText: '/new first',
+      });
+      const competing = observation({
+        messageRevision: 'edit:2',
+        occurrenceId: 'telegram:update:9002',
+        messageText: '/new competing',
+      });
 
-    await expect(ingestConversationProviderObservationForInvocation(first, harness.context))
-      .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
-    await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
-      .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
-    await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
-      .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      await expect(ingestConversationProviderObservationForInvocation(first, harness.context))
+        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
+        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      vi.setSystemTime(60_000);
+      await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
+        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
 
-    expect(spawnCount).toBe(3);
-    expect(harness.send).not.toHaveBeenCalled();
-    const competingObligation = [...harness.rows.values()].find((row) => (
-      row.value['record-kind'] === 'ingress-obligation'
-        && obligationOccurrenceId(harness.rows, row) === 'telegram:update:9002'
-    ));
-    expect(competingObligation?.value.payload).toMatchObject({
-      lifecycle: { phase: 'attempting' },
-      disposition: null,
-    });
-    const claim = [...harness.rows.values()].find(
-      (row) => row.deleted !== true && row.value['record-kind'] === 'session-rotation',
-    );
-    expect(claim).toBeUndefined();
-    const responseCustody = [...harness.rows.values()].find((row) => (
-      row.value['record-kind'] === 'outward-delivery'
-        && record(record(row.value.payload).source).controlKind === 'newSession'
-    ));
-    expect(responseCustody).toBeUndefined();
+      expect(spawnCount).toBe(3);
+      expect(harness.send).not.toHaveBeenCalled();
+      const competingObligation = [...harness.rows.values()].find((row) => (
+        row.value['record-kind'] === 'ingress-obligation'
+          && obligationOccurrenceId(harness.rows, row) === 'telegram:update:9002'
+      ));
+      expect(competingObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 2, dueAt: expect.any(Number) },
+        disposition: null,
+      });
+      expect(record(record(competingObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(60_000);
+      const claim = [...harness.rows.values()].find(
+        (row) => row.deleted !== true && row.value['record-kind'] === 'session-rotation',
+      );
+      expect(claim).toBeUndefined();
+      const responseCustody = [...harness.rows.values()].find((row) => (
+        row.value['record-kind'] === 'outward-delivery'
+          && record(record(row.value.payload).source).controlKind === 'newSession'
+      ));
+      expect(responseCustody).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('transitions retryable /new spawn errors to retryDue with backoff and defers socket custody', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000);
+      const retryableError: JsonValue = {
+        type: 'error',
+        code: 'spawn_failed',
+        retryable: true,
+        launchError: { kind: 'launch_error', code: 'SPAWN_VALIDATION_FAILED', message: 'private-secret-token' },
+      };
+
+      const pollHarness = createIngressHarness({
+        execute: async (actionId) => {
+          if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+          return retryableError;
+        },
+      });
+      setBindingNewSessionEnabled(pollHarness.rows);
+
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9101',
+        messageText: '/new retry-poll',
+      }), pollHarness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+
+      const pollObligation = [...pollHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(pollObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 1, dueAt: expect.any(Number) },
+        disposition: null,
+      });
+      expect(record(record(pollObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
+
+      const socketHarness = createIngressHarness({
+        connection: socketChannelConnection(),
+        execute: async (actionId) => {
+          if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+          return retryableError;
+        },
+      });
+      setBindingNewSessionEnabled(socketHarness.rows);
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        transport: 'socket',
+        messageRevision: 'edit:1',
+        occurrenceId: 'socket:event:9102',
+        messageText: '/new retry-socket',
+      }), socketHarness.context)).resolves.toBeUndefined();
+      const socketObligation = [...socketHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(socketObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 1, dueAt: expect.any(Number) },
+        disposition: null,
+      });
+      expect(record(record(socketObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('transitions /new approval deferral and unready baseline to retryDue with backoff', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000);
+      const approvalHarness = createIngressHarness({
+        execute: async (actionId) => {
+          if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+          return { kind: 'approval_request_created', artifactId: 'approval-new-1', actionId };
+        },
+      });
+      setBindingNewSessionEnabled(approvalHarness.rows);
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9103',
+        messageText: '/new approval-deferred',
+      }), approvalHarness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      const approvalObligation = [...approvalHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(approvalObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 1, dueAt: expect.any(Number) },
+      });
+      expect(record(record(approvalObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
+
+      const baselineHarness = createIngressHarness({
+        execute: async (actionId): Promise<JsonValue> => {
+          if (actionId === 'session.spawn_new') {
+            return {
+              type: 'success',
+              disposition: 'created',
+              sessionId: 'session-2',
+              executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+              organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: { status: 'notRequested' },
+            };
+          }
+          if (actionId === 'session.transcript.get') {
+            return { ok: false, errorCode: 'session_unavailable' };
+          }
+          throw new Error(`Unexpected Action ${actionId}.`);
+        },
+      });
+      setBindingNewSessionEnabled(baselineHarness.rows);
+      const baselineWarn = vi.spyOn(baselineHarness.context.services.logger, 'warn');
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9104',
+        messageText: '/new baseline-unready',
+      }), baselineHarness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      const baselineObligation = [...baselineHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(baselineObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 1, dueAt: expect.any(Number) },
+      });
+      expect(record(record(baselineObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
+      expect(baselineWarn).toHaveBeenCalledWith('[Channels] /new rotation deferred for retry', expect.objectContaining({
+        reason: 'baseline_not_ready',
+        sessionId: 'session-2',
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('parks a non-retryable thrown refusal during due-work dispatch as blocked attention instead of looping in retryDue', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000);
+      let spawnAttempts = 0;
+      const harness = createIngressHarness({
+        execute: async (actionId) => {
+          if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+          spawnAttempts += 1;
+          if (spawnAttempts === 1) {
+            return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+          }
+          throw new PluginError({
+            code: 'agent_isolation_unavailable',
+            message: 'Agent isolation is unavailable.',
+            retryable: false,
+          });
+        },
+      });
+      setBindingNewSessionEnabled(harness.rows);
+      const warn = vi.spyOn(harness.context.services.logger, 'warn');
+
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9105',
+        messageText: '/new non-retryable-throw',
+      }), harness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      expect(spawnAttempts).toBe(1);
+
+      vi.setSystemTime(60_000);
+      await runConversationIngressDueWorkForInvocation({}, harness.context);
+      expect(spawnAttempts).toBe(2);
+
+      const blocked = [...harness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(blocked?.value).toMatchObject({
+        terminal: false,
+        attention: true,
+        payload: {
+          lifecycle: { phase: 'blocked', attemptCount: 2, dueAt: null },
+        },
+      });
+      expect(blocked?.value['due-at']).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith('[Channels] ingress dispatch failed', expect.objectContaining({
+        code: 'agent_isolation_unavailable',
+        retryable: false,
+      }));
+
+      // Subsequent due-work runs must NOT re-dispatch the blocked refusal.
+      vi.setSystemTime(600_000);
+      await runConversationIngressDueWorkForInvocation({}, harness.context);
+      expect(spawnAttempts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

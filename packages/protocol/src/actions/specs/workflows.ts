@@ -166,6 +166,10 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       uiConfirmation: deletesRetainedContent ? 'policy' : 'direct',
       ...(actionId === 'workflow.run.invocations.complete_review'
         ? { agentDefault: 'authority' as const, requiredSurfaces: ['voice'] as const } : {}),
+      ...(actionId === 'workflow.run.pause' || actionId === 'workflow.run.cancel'
+        ? { agentDefault: 'authority' as const } : {}),
+      ...(actionId === 'workflow.run.resume'
+        ? { agentDefaultForInput: (input: unknown) => readRecord(input).mode === 'recover' } : {}),
       // Removing a child leaves the Habit intact; deleting the whole set loses its saved recipe.
       ...(actionId === 'workflow.trigger.remove' ? {
         uiConfirmationForInput: removesWholeTriggerSet,

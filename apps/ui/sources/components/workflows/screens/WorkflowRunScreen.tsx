@@ -2299,8 +2299,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         router.push({ pathname: SETTINGS_ROUTES.accountSecurity,
             params: { serverId: activeAccountScope.serverId, accountId: activeAccountScope.accountId } } as never);
     }, [activelyViewed, activeAccountScope, contentIdentity, isContentIdentityCurrent, router]);
-    const repairReadProblem = selectedReadProblem?.repair === 'settings' ? openEncryptionSettings
-        : selectedReadProblem?.repair === 'retry' || selectedReadProblem?.repair === 'refresh' ? retryLoad : undefined;
+    const effectiveSelectedReadPending = selectedReadPending || (!contentBelongsToActiveScope && loadState === 'loading');
+    const effectiveSelectedReadProblem = selectedReadProblem
+        ?? (!contentBelongsToActiveScope && loadState === 'failed' ? loadProblem : null);
+    const repairReadProblem = effectiveSelectedReadProblem?.repair === 'settings' ? openEncryptionSettings
+        : effectiveSelectedReadProblem?.repair === 'retry' || effectiveSelectedReadProblem?.repair === 'refresh' ? retryLoad : undefined;
     const repairVisibleProblem = visibleProblem?.repair === 'settings' ? openEncryptionSettings
         : visibleProblem?.repair === 'retry' || visibleProblem?.repair === 'refresh' ? retryLoad : undefined;
     // One selected-read state, placed inside Review when it exists (including
@@ -2308,22 +2311,26 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     // only Run loading/control failures, never a duplicate of this state.
     // A refresh in flight is not a warning: last-known content stays as it is, quietly, and the stale
     // line appears only once a read has actually come back without confirming it (DESIGN-15 R7).
-    const selectedReadState = !selectedContentUnavailable ? null : selectedReadPending
+    const selectedReadState = !selectedContentUnavailable ? null : effectiveSelectedReadPending
         ? selectedProgress !== null
             ? null
             : <SurfaceStateCard testID="workflow-run-read-pending" size="line" kind="loading"
                 title={t('common.loading')} accessibilitySemantics="status" />
-        : selectedReadProblem ? <SurfaceStateCard testID="workflow-run-read-problem" size="line"
-            kind={selectedReadProblem.accessibilitySemantics === 'status' ? 'unavailable' : 'error'}
-            title={selectedReadProblem.title} reason={selectedReadProblem.message}
-            accessibilitySemantics={selectedReadProblem.accessibilitySemantics}
-            action={repairReadProblem && selectedReadProblem.repairLabel ? {
-                testID: 'workflow-run-read-retry', label: selectedReadProblem.repairLabel, onPress: repairReadProblem,
+        : effectiveSelectedReadProblem ? <SurfaceStateCard testID="workflow-run-read-problem" size="line"
+            kind={effectiveSelectedReadProblem.accessibilitySemantics === 'status' ? 'unavailable' : 'error'}
+            title={effectiveSelectedReadProblem.title} reason={effectiveSelectedReadProblem.message}
+            accessibilitySemantics={effectiveSelectedReadProblem.accessibilitySemantics}
+            action={repairReadProblem && effectiveSelectedReadProblem.repairLabel ? {
+                testID: 'workflow-run-read-retry', label: effectiveSelectedReadProblem.repairLabel, onPress: repairReadProblem,
             } : undefined} />
             : selectedProgress !== null
                 ? <SurfaceFreshnessLine testID="workflow-run-read-freshness" reason={t('workflows.run.evidenceStale')}
                     action={{ testID: 'workflow-run-read-retry', label: t('common.retry'), onPress: retryLoad }} />
-                : <Text accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.contentUnavailable')}</Text>;
+                : <SurfaceStateCard testID="workflow-run-read-problem" size="line" kind="unavailable"
+                    title={t('workflows.contentUnavailable')}
+                    reason={t('workflows.readState.keysBody')}
+                    accessibilitySemantics="status"
+                    action={{ testID: 'workflow-run-read-retry', label: t('common.retry'), onPress: retryLoad }} />;
 
     // The controller's methods are stable; the memoized composer must consume its observed state,
     // not the method object's identity. No second admission state or pending guard lives here.

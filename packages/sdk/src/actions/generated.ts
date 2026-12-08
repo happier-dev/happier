@@ -1066,6 +1066,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "widgets.item.size.set",
   "widgets.snapshot.post",
   "workflow.authoring.conversation.bind",
+  "workflow.authoring.draft.discard",
   "workflow.authoring.draft.edit",
   "workflow.authoring.draft.redo",
   "workflow.authoring.draft.save",
@@ -4221,6 +4222,7 @@ export type GeneratedActions = Readonly<{
         readonly bind: (input: PublicActionInputById["workflow.authoring.conversation.bind"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.authoring.conversation.bind">>;
       }> ;
       readonly draft: Readonly<{
+        readonly discard: (input: PublicActionInputById["workflow.authoring.draft.discard"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.authoring.draft.discard">>;
         readonly edit: (input: PublicActionInputById["workflow.authoring.draft.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.authoring.draft.edit">>;
         readonly get: (input: PublicActionInputById["workflow.authoring.draft.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.authoring.draft.get">>;
         readonly redo: (input: PublicActionInputById["workflow.authoring.draft.redo"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.authoring.draft.redo">>;
@@ -7462,6 +7464,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           bind: (input: PublicActionInputById["workflow.authoring.conversation.bind"], options?: ActionExecutionOptions) => execute("workflow.authoring.conversation.bind", input, options),
         },
         draft: {
+          discard: (input: PublicActionInputById["workflow.authoring.draft.discard"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.discard", input, options),
           edit: (input: PublicActionInputById["workflow.authoring.draft.edit"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.edit", input, options),
           get: (input: PublicActionInputById["workflow.authoring.draft.get"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.get", input, options),
           redo: (input: PublicActionInputById["workflow.authoring.draft.redo"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.redo", input, options),

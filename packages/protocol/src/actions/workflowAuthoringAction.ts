@@ -284,7 +284,7 @@ function createWorkflowAuthoringActionSpecs() {
   // The mounted editor already confirms Discard and preserves saved-draft Undo.
   approvalPolicy: { uiConfirmation: 'direct' },
   description: 'Request human approval, then follow the host’s existing Discard confirmation. Cancel keeps the draft. A saved document stays open and Discard changes is undoable.',
-  safety: 'danger', requiredAuthority: 'present_user', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
+  safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_discard', voiceClientToolName: 'discardWorkflowDraft' },
   inputSchema: WorkflowDraftAddressV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
   inputHints: { fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },

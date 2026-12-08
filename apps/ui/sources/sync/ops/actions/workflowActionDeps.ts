@@ -886,6 +886,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const { details: _transportDetails, ...failure } = actionFailure.data;
                 return { ...failure, errorCode: 'workflow_outcome_unresolved', error: 'workflow_outcome_unresolved' };
             }
+            if (result && typeof result === 'object' && !Array.isArray(result)
+                && 'ok' in result && (result as { ok?: unknown }).ok === true
+                && 'result' in result) {
+                const unwrapped = WorkflowActionOutputSchemasV1['workflow.run.start'].safeParse((result as { result: unknown }).result);
+                if (unwrapped.success) return unwrapped.data as Awaited<ReturnType<WorkflowActionExecute>>;
+            }
         }
         const failure = WorkflowActionFailureV1Schema.safeParse(result);
         if (failure.success) return failure.data;

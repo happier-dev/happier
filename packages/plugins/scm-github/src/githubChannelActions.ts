@@ -337,7 +337,7 @@ export async function setupGithubChannels(
     ...(client.installation ? { webhookContributionRef: { pluginId: context.plugin.id, localId: GITHUB_WEBHOOK_CONTRIBUTION_ID } } : {}),
     recommendedTransport: 'checkpointedPull',
     overlapSafety: 'safe',
-    replayContinuity: client.installation ? 'none' : 'checkpointed',
+    replayContinuity: 'checkpointed',
     // GitHub's native REST comment limit; Channels owns lossless chunking.
     outboundTextLimit: { maximum: 65_536, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   });

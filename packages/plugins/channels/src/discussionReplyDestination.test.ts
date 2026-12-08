@@ -59,7 +59,9 @@ it('names a nested reply destination from its original binding and current conne
 
 it('names a shared reply destination without requiring the viewer to have a Machine, and refuses incomplete ancestry', async () => {
   expect(CHANNELS_PLUGIN.manifest.contributes.actions?.find(action => action.id === DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1))
-    .toMatchObject({ readOnly: true, execution: { target: 'account', invokingUi: true }, placementBindings: [] });
+    .toMatchObject({ readOnly: true, execution: { target: 'account', invokingUi: true }, placementBindings: [], surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'] });
+  expect(CHANNELS_PLUGIN.manifest.contributes.actions?.find(action => action.id === 'session-pull-request-links-v1'))
+    .toMatchObject({ readOnly: true, surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'] });
   const { state, messages } = await destinationFixture();
   let incomplete = false;
   let contentUnavailable = false;

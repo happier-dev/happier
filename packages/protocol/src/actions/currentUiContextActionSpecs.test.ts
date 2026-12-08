@@ -46,7 +46,8 @@ describe('current UI context host ActionSpecs', () => {
     expect(getActionSpec('workflow.authoring.draft.get').inputSchema.safeParse({ scope }).success).toBe(true);
     expect(getActionSpec('workflow.authoring.draft.save').sideEffectClass).toBe('write');
     expect(getActionSpec('workflow.authoring.draft.discard').safety).toBe('danger');
-    expect(getActionSpec('workflow.authoring.draft.discard').requiredAuthority).toBe('present_user');
+    expect(getActionSpec('workflow.authoring.draft.discard').requiredAuthority).toBe('account_automation');
+    expect(getActionSpec('workflow.authoring.draft.discard').surfaces.api).toBe(true);
   });
   it('distinguishes review buffer clearing and reading from setting a JSON result value', () => {
     const schema = getActionSpec('workflow.run.review.draft.set').inputSchema;

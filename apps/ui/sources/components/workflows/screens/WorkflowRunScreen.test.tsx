@@ -1303,6 +1303,70 @@ describe('WorkflowRunScreen', () => {
         expect(waitIdentity?.primaryLabel).toBeUndefined();
     });
 
+    it('keeps a deep-linked reviewCutover wait loading while Run detail is still in flight instead of showing a dead-end private-content notice', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', revision: 35, origin: { kind: 'direct' } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const held = createWorkflowInvocationIndexFixture({ id: '68f823e0-ed4c-44ac-af88-7b666c2873e8',
+            parentRecordId: root.id, sequence: '23', contentRevision: '1', lifecycle: 'waiting_for_review' });
+        const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'reviewCutover',
+            name: 'Accept the restore without its integrity check',
+            document: { text: 'Choose Continue to go ahead without that check.', references: [], attachments: [] } }] });
+        const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0', logicalInvocationRecordId: held.id,
+            invocationPath: { blockId: 'reviewCutover', scope: [] },
+        }) };
+        const runGet = createDeferred<WorkflowRunGetResultV1>();
+        detailActions.getRun.mockReturnValue(runGet.promise);
+        detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        detailActions.listInvocations.mockResolvedValue({
+            invocations: [root, held], invocationDetails: [heldDetail], parentRevision: run.revision,
+        });
+        getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Move database' } })]);
+        routeState.invocationId = held.id;
+        const screen = await renderScreen(createRunScreenElement());
+        await act(async () => {});
+        // Exact invocation read settled HTTP 200 before Run detail finished: must stay loading, never show a dead-end private-content notice.
+        expect(screen.findByTestId('workflow-run-read-pending')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
+        runGet.resolve(WorkflowRunGetResultV1Schema.parse({
+            run, callerAccess: { canEdit: true }, definition, authoredDefinition: definition,
+            acceptedContext: ACCEPTED_CONTEXT,
+            checkpoint: null,
+        }));
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowReviewCard)).toHaveLength(1));
+        await vi.waitFor(() => expect(readContentProps()?.selectedContentUnavailable).toBe(false));
+        expect(screen.findByType(WorkflowReviewCard).props.disabled).toBe(false);
+    });
+
+    it('offers actionable recovery instead of a dead-end private-content notice when a deep-linked reviewCutover read is unconfirmed without progress', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', revision: 35, origin: { kind: 'direct' } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const held = createWorkflowInvocationIndexFixture({ id: '68f823e0-ed4c-44ac-af88-7b666c2873e8',
+            parentRecordId: root.id, sequence: '23', contentRevision: '1', lifecycle: 'waiting_for_review' });
+        const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'reviewCutover',
+            name: 'Accept the restore without its integrity check',
+            document: { text: 'Choose Continue to go ahead without that check.', references: [], attachments: [] } }] });
+        detailActions.getRun.mockResolvedValue(WorkflowRunGetResultV1Schema.parse({
+            run, callerAccess: { canEdit: true }, definition, authoredDefinition: definition,
+            acceptedContext: ACCEPTED_CONTEXT, checkpoint: null,
+        }));
+        detailActions.listInvocations.mockResolvedValue({
+            invocations: [root], invocationDetails: [], parentRevision: run.revision,
+        });
+        // Stale parentRevision (34 < 35) rejected by settleExactInvocation with no progress in history.
+        detailActions.getInvocation.mockResolvedValue({ invocation: {
+            index: held, parentRevision: 34, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0', logicalInvocationRecordId: held.id,
+                invocationPath: { blockId: 'reviewCutover', scope: [] },
+            }),
+        } });
+        getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Move database' } })]);
+        routeState.invocationId = held.id;
+        const screen = await renderScreen(createRunScreenElement());
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-read-problem')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-read-retry')).not.toBeNull();
+    });
+
     it.each([false, true])('FIX270 native workspace copy respects clipboard Action enabled=%s', async enabled => {
         Object.assign(Platform, { OS: 'ios' });
         Object.assign(platformViewport, { width: 390, height: 844 });

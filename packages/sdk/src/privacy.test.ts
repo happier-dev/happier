@@ -297,11 +297,12 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expectsContentAccess: true,
     },
     {
+      // API-token callers run with automation authority, so boundary Resume opens accepted content for assertControllerDominates (WF-A1).
       caseName: 'workflow.run.resume boundary',
       actionId: 'workflow.run.resume',
       input: { mode: 'boundary', runId: '33333333-3333-4333-8333-333333333333', expectedRevision: 1 },
       options: undefined,
-      expectsContentAccess: false,
+      expectsContentAccess: true,
     },
     {
       caseName: 'workflow.run.invocations.list with content',

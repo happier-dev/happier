@@ -1438,4 +1438,141 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock).not.toHaveBeenCalled();
     expect(hook.getCurrent().stateFor(RUN_ID)).toBe('idle');
   });
+
+  it('recovers the admitted Run receipt from Home when Start returns invalid_action_output after admitting the Run', async () => {
+    const { WorkflowRunRecipientCensusResponseV1Schema } =
+      await import('@happier-dev/protocol/workflows/workflowRunKeyV1');
+    const {
+      sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+      serializeWorkflowStoredContentEnvelopeV1,
+    } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+    const { materializeWorkflowAcceptedSnapshotV1 } =
+      await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const admittedRun = createWorkflowRunSummaryFixture({
+      id: RUN_ID,
+      ownerAccountId: 'account-a',
+      machineId: 'machine-a',
+      state: 'running',
+      revision: 7,
+      origin: { kind: 'direct' },
+    });
+    const definition = createWorkflowDefinitionFixture({
+      defaults: {},
+      blocks: [
+        {
+          kind: 'wait',
+          id: 'wait-1',
+          name: 'Wait 1',
+          document: { text: 'Continue', references: [], attachments: [] },
+        },
+      ],
+    });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition,
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true },
+      context: {
+        source: { kind: 'inline' },
+        inputs: {},
+        machineId: 'machine-a',
+        executionTarget: { kind: 'detached_run' },
+        workspaceTarget: {
+          project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
+        },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+    });
+    if (!accepted.ok) {
+      throw new Error(`fixture_materialization_failed:${accepted.error.code}`);
+    }
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(
+      sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain',
+        binding: {
+          v: 1,
+          purpose: 'accepted_snapshot',
+          accountId: 'account-a',
+          runId: RUN_ID,
+        },
+        acceptedSnapshot: accepted.snapshot,
+      }),
+    );
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId: RUN_ID,
+      ownerAccountId: 'account-a',
+      visibleTeamId: null,
+      encryptionMode: 'plain',
+      access: 'owner',
+      ownerAccountCurrentness: {
+        mode: 'plain',
+        version: 1,
+        contentKeyFingerprint: null,
+      },
+      dataEncryptionKey: null,
+      callerDataEncryptionKey: null,
+      recipients: [],
+    });
+    // Live Start returned HTTP 200 and Home holds the Run, but the output boundary returned invalid_action_output.
+    executeMock.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'invalid_action_output',
+      error: 'invalid_action_output',
+    });
+    homes.answer(homeA, '/v3/automations/runs/workflow-storage', {
+      status: 200,
+      body: {
+        run: admittedRun,
+        managedCreationId: null,
+        acceptedEnvelope,
+        checkpointEnvelope: null,
+        resultEnvelope: null,
+        keyCensus,
+      },
+    });
+    const { useWorkflowRunNowController } =
+      await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await hook
+        .getCurrent()
+        .runNow({ runId: RUN_ID, source, refusal: 'inline' });
+    });
+
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      admission: 'existing',
+      run: { id: RUN_ID, state: 'running', revision: 7 },
+    });
+    expect(hook.getCurrent().refusal).toBeNull();
+    expect(
+      storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)]?.summary
+        ?.id,
+    ).toBe(RUN_ID);
+  });
+
+  it('unwraps a valid enveloped workflow.run.start success response instead of falling back to a generic refusal', async () => {
+    executeMock.mockResolvedValueOnce({
+      ok: true,
+      result: admitted('created'),
+    });
+    const { useWorkflowRunNowController } =
+      await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await hook
+        .getCurrent()
+        .runNow({ runId: RUN_ID, source, refusal: 'inline' });
+    });
+
+    expect(outcome).toMatchObject({
+      admission: 'created',
+      run: { id: RUN_ID },
+    });
+    expect(hook.getCurrent().refusal).toBeNull();
+  });
 });
