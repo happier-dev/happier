@@ -44,6 +44,7 @@ const repoRoot = process.cwd();
 resolveBunCompilerCommand({ bunCommand: process.execPath });
 const workspacePackages = await readWorkspacePackages(repoRoot);
 const requireFromProject = createRequire(pathToFileURL(join(repoRoot, 'apps/server/package.json')));
+const pgliteDir = dirname(requireFromProject.resolve('@electric-sql/pglite'));
 
 const result = await Bun.build({
   entrypoints: [entrypoint],
@@ -54,6 +55,8 @@ const result = await Bun.build({
   external,
   compile: {
     ...DEFAULT_BUN_COMPILE_OPTIONS,
+    // PGlite opens these assets by filename beside its bundled JavaScript.
+    assets: ['pglite.data', 'pglite.wasm'].map((name) => join(pgliteDir, name)),
     // The server loads its generated Prisma clients from the payload beside the executable, and
     // their runtime requires the exports-only `@prisma/client-runtime-utils`; standalone Bun
     // resolves package entry points only with package.json autoload (as the CLI binary does).

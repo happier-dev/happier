@@ -1469,6 +1469,10 @@ standalone Bun executable resolves only with package metadata.
 Optional foreign-platform native imports stay virtual until selected at runtime;
 guarded libvips resolution hints remain external so unselected platform libraries
 are not embedded in the server executable.
+The server compiler embeds `pglite.data` and `pglite.wasm` from the server workspace's
+resolved PGlite package. Both the server and its migration executable use that compiler.
+PGlite reads these files beside its bundled JavaScript inside Bun's virtual filesystem.
+
 The thin CLI continues to load its physical source graph and uses its existing
 runtime dependency vendoring and target acquisition owners; its executable is the
 bundled Node runtime, so no Bun compile option applies to it.

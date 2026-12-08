@@ -54,7 +54,7 @@ describe('runFullRuntimeMigration', () => {
         cached.exports = { ...original, PrismaClient: MaintenanceClient };
         const run = () => runFullRuntimeMigration({ executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgresql://fixture/fixture' },
-            processBoundary: { spawn(_command, args) {
+            processBoundary: { async spawn(_command, args) {
                 const schemaPath = args[args.indexOf('--schema') + 1]!;
                 const completion = existsSync(join(schemaPath, '..', 'migrations', PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION));
                 events.push(completion ? 'complete' : 'expand');
@@ -80,7 +80,7 @@ describe('runFullRuntimeMigration', () => {
             await expect(runFullRuntimeMigration({
                 executablePath: artifact.executablePath,
                 env,
-                processBoundary: { spawn(_command, _args, options) {
+                processBoundary: { async spawn(_command, _args, options) {
                     selections.push(options.env.DATABASE_URL === (usesDirect ? 'direct-connection' : 'runtime-connection'));
                     return { status: 0, signal: null };
                 } },
@@ -111,7 +111,7 @@ describe('runFullRuntimeMigration', () => {
         await expect(runFullRuntimeMigration({
             executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgres://artifact/database' },
-            processBoundary: { spawn() { spawned = true; return { status: 0, signal: null }; } },
+            processBoundary: { async spawn() { spawned = true; return { status: 0, signal: null }; } },
         })).rejects.toThrow(/forward-recovery-capable updater/u);
         expect(spawned).toBe(false);
     });
@@ -138,7 +138,7 @@ describe('runFullRuntimeMigration', () => {
                 DATABASE_URL: 'postgres://artifact/database',
                 HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
             },
-            processBoundary: { spawn(_command, _args, options) {
+            processBoundary: { async spawn(_command, _args, options) {
                 calls.push({ env: options.env });
                 return { status: 0, signal: null };
             } },
@@ -157,7 +157,7 @@ describe('runFullRuntimeMigration', () => {
         const code = await runFullRuntimeMigration({
             executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: provider, DATABASE_URL: `${provider}://artifact/database` },
-            processBoundary: { spawn(_command, args, options) {
+            processBoundary: { async spawn(_command, args, options) {
                 calls.push({ args, env: options.env });
                 return { status: 0, signal: null };
             } },
@@ -180,7 +180,7 @@ describe('runFullRuntimeMigration', () => {
                     close: async () => { closes += 1; },
                 }),
             },
-            processBoundary: { spawn(_command, args, options) {
+            processBoundary: { async spawn(_command, args, options) {
                 calls.push({ args, env: options.env });
                 return { status: 0, signal: null };
             } },
@@ -203,7 +203,7 @@ describe('runFullRuntimeMigration', () => {
         await expect(runFullRuntimeMigration({
             executablePath: artifact.executablePath,
             env,
-            processBoundary: { spawn() { spawned = true; return { status: 0, signal: null }; } },
+            processBoundary: { async spawn() { spawned = true; return { status: 0, signal: null }; } },
         })).rejects.toThrow(message);
         expect(spawned).toBe(false);
     });

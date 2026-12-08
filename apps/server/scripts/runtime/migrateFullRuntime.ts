@@ -1,6 +1,6 @@
 import { deployServerMigrations } from "../../sources/migrations/deployServerMigrations";
 import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { openPgliteMigrationSession } from '../pgliteMigrationSession';
@@ -18,7 +18,11 @@ export interface FullRuntimeMigrationProcessBoundary {
         cwd: string;
         env: NodeJS.ProcessEnv;
         stdio: 'inherit';
-    }): { error?: Error; status: number | null; signal: NodeJS.Signals | null };
+    }): Promise<{
+        error?: Error;
+        status: number | null;
+        signal: NodeJS.Signals | null;
+    }>;
 }
 
 interface FullRuntimeMigrationOptions {
@@ -117,7 +121,12 @@ async function requirePath(path: string, kind: 'file' | 'directory'): Promise<vo
 
 const defaultProcessBoundary: FullRuntimeMigrationProcessBoundary = {
     spawn(command, args, options) {
-        return spawnSync(command, args, options);
+        // PGlite serves Prisma's connection on this event loop while migrations run.
+        return new Promise((complete) => {
+            const child = spawn(command, args, options);
+            child.once('error', (error) => complete({ error, status: null, signal: null }));
+            child.once('close', (status, signal) => complete({ status, signal }));
+        });
     },
 };
 
@@ -181,7 +190,7 @@ export async function runFullRuntimeMigration({
     const pgliteSession = provider === 'pglite' ? await pgliteBoundary.open(env) : null;
     const databaseUrl = pgliteSession?.databaseUrl ?? configuredDatabaseUrl;
     const deploy = async (stageSchemaPath: string): Promise<void> => {
-        const completion = processBoundary.spawn(runnerPath, ['migrate', 'deploy', '--schema', stageSchemaPath], {
+        const completion = await processBoundary.spawn(runnerPath, ['migrate', 'deploy', '--schema', stageSchemaPath], {
             cwd: artifactRoot,
             env: {
                 ...env,
