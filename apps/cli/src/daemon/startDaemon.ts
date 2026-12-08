@@ -8,6 +8,7 @@ import { resolveExistingSessionAttachContext } from './sessionEncryption/resolve
 import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
 import { readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createArchivedManagedCheckoutExitRetry } from './sessions/subscribeArchivedManagedCheckoutCleanup';
 import { retireManagedSessionCheckout } from '@/scm/workspace/retireManagedSessionCheckout';
 import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
@@ -3968,7 +3969,8 @@ export async function startDaemon(
         });
         if (accountHasOtherControllerSession || isSessionRespawnPending(sessionId)
           || sessionLaunchActivity.hasInFlightRequests()
-          || readManagedTargetWorkspaceUse({ managedId: workspace.managedId, exceptSessionId: sessionId })) {
+          || await readManagedTargetWorkspaceUse({ managedId: workspace.managedId, checkoutPath: checkout.checkoutPath,
+            exceptSessionId: sessionId })) {
           archivedManagedCheckoutExitRetry?.defer(sessionId);
           logger.warn('[DAEMON RUN] Archived managed checkout retained', { sessionId, reason: 'checkout_use_unproven' });
           return;
@@ -3983,7 +3985,8 @@ export async function startDaemon(
           verifyArchivedAndCheckoutUnused: async () => {
             if (lifetime.signal.aborted || !await requester.isCurrent(lifetime.signal)
               || isSessionRespawnPending(sessionId) || sessionLaunchActivity.hasInFlightRequests()
-              || readManagedTargetWorkspaceUse({ managedId: workspace.managedId, exceptSessionId: sessionId })
+              || await readManagedTargetWorkspaceUse({ managedId: workspace.managedId, checkoutPath: checkout.checkoutPath,
+                exceptSessionId: sessionId, resolveRealPath: path => currentWorkspaceSource().realpath(path) })
               || await isSessionAlreadyRunning(sessionId)) return false;
             const current = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
               () => fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' }));

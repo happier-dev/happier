@@ -7,7 +7,7 @@ import { workspaceTargetUnavailable, type WorkspaceSourcePlacement, type Workspa
 import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
-import { expandHomeDirPath, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 
 /**
@@ -42,7 +42,7 @@ type SessionEntry = {
 
 type ManagedWorkspace = NonNullable<WorkspaceSourcePlacement['workspace']>;
 type ManagedEntry = Readonly<{
-    kind: 'managed'; managedId: string; source: WorkspaceSource; hold(): () => void;
+    kind: 'managed'; managedId: string; rootPath: string; source: WorkspaceSource; hold(): () => void;
     openHolder(): SessionHolderChild;
 }>;
 type WorkspaceEntry = SessionEntry | ManagedEntry;
@@ -87,7 +87,7 @@ export function registerManagedWorkspaceTarget(input: Readonly<{
         }
         return active.holder;
     };
-    const entry: ManagedEntry = { kind: 'managed', managedId: workspace.managedId, hold,
+    const entry: ManagedEntry = { kind: 'managed', managedId: workspace.managedId, rootPath: workspace.rootPath, hold,
         openHolder, source: createHolderWorkspaceSource({
         id: key, rootPath: workspace.rootPath, helperPath: target.helperPath, hold, holder: openHolder,
     }) };
@@ -138,12 +138,34 @@ function sessionWorkspaceEntry(sessionId: string): SessionEntry | undefined {
 }
 
 /** Live Session holders and Project workspace demand on this managed target. */
-export function readManagedTargetWorkspaceUse(input: Readonly<{ managedId: string; exceptSessionId?: string }>): boolean {
+export async function readManagedTargetWorkspaceUse(input: Readonly<{
+    managedId: string; exceptSessionId?: string; checkoutPath?: string;
+    /** The target Workspace Source supplies guest realpaths before SCM mutates the checkout. */
+    resolveRealPath?: (path: string) => Promise<string>;
+}>): Promise<boolean> {
+    const overlapsCheckout = async (rootPath: string) => {
+        if (!input.checkoutPath) return true;
+        if (!resolveCanonicalAbsolutePathComparisonIdentity(rootPath)
+            || !resolveCanonicalAbsolutePathComparisonIdentity(input.checkoutPath)) return true;
+        const overlaps = (checkoutPath: string, candidatePath: string) =>
+            isCanonicalAbsolutePathInsideRoot(checkoutPath, candidatePath)
+            || isCanonicalAbsolutePathInsideRoot(candidatePath, checkoutPath);
+        if (overlaps(input.checkoutPath, rootPath)) return true;
+        if (!input.resolveRealPath) return false;
+        try {
+            const [checkoutRealPath, rootRealPath] = await Promise.all([
+                input.resolveRealPath(input.checkoutPath), input.resolveRealPath(rootPath),
+            ]);
+            if (!resolveCanonicalAbsolutePathComparisonIdentity(checkoutRealPath)
+                || !resolveCanonicalAbsolutePathComparisonIdentity(rootRealPath)) return true;
+            return overlaps(checkoutRealPath, rootRealPath);
+        } catch { return true; }
+    };
     for (const entry of entries.values()) {
         if (entry.kind === 'managed') {
-            if (entry.managedId === input.managedId) return true;
+            if (entry.managedId === input.managedId && await overlapsCheckout(entry.rootPath)) return true;
         } else if (entry.target.id === `managed:${input.managedId}` && !entry.target.lifetime.aborted
-            && entry.sessionId !== input.exceptSessionId) return true;
+            && entry.sessionId !== input.exceptSessionId && await overlapsCheckout(entry.workspace.targetRoot)) return true;
     }
     return false;
 }

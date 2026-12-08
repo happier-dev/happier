@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { GITHUB_APP_CLONE_CREDENTIAL_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
@@ -10,7 +10,22 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 
 import { acquireGitHubAppCloneToken, readGitHubAppCloneCredential } from './githubAppCloneCredential';
 
+vi.mock('@/daemon/identity/currentMachineInstallation', () => ({ readCurrentMachineInstallation: async () => null }));
+vi.mock('@/persistence', () => ({ readStoredCredentials: async () => null }));
+
 describe('GitHub App clone credential transport', () => {
+    it('accepts a matching signed Session birth selection before opening controller custody', async () => {
+        const selection = { installationId: 'installation', repositoryId: 99 };
+        const input = { executionTarget: { serverId: 'srv_test', machineId: 'machine-1' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            sessionPlacement: { kind: 'machine', target: { serverId: 'srv_test', machineId: 'machine-1' },
+                projectFiles: { kind: 'git_clone', gitHubApp: selection } } };
+        const authorization = { token: 'signed-action', binding: { actionId: 'session.spawn_new', requestId: 'request-1',
+            gitHubAppCloneSelection: selection } } as ExternalActionExecutionAuthorizationV1;
+        await expect(acquireGitHubAppCloneToken({ selection, admittedAction: { authorization, input },
+            signal: new AbortController().signal })).rejects.toMatchObject({ code: 'github_credential_unavailable' });
+    });
     it('refuses a substituted repository before opening controller credential custody', async () => {
         const original = { serverId: 'srv_test', machineId: 'machine-1',
             source: { kind: 'repository', selector: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

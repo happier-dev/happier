@@ -9,6 +9,7 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { managedSessionBranchName } from '@/scm/rpc/repositoryProvisioningDispatch';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { retireManagedSessionCheckout } from './retireManagedSessionCheckout';
 
@@ -58,7 +59,10 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('arc
         verifyArchivedAndCheckoutUnused: async () => false })).toEqual({ status: 'retained', reason: 'in_use' });
       await expect(access(checkoutPath)).resolves.toBeUndefined();
       expect(await retireManagedSessionCheckout({ ...request,
-        verifyArchivedAndCheckoutUnused: async () => true })).toEqual({ status: 'removed' });
+        verifyArchivedAndCheckoutUnused: async () => {
+          expect(await currentWorkspaceSource().realpath(checkoutPath)).toBe(checkoutPath);
+          return true;
+        } })).toEqual({ status: 'removed' });
       await expect(access(checkoutPath)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(git(repositoryRoot, 'rev-parse', '--verify', `refs/heads/${branch}`)).toBeTruthy();
       expect(channels).toBe(2);

@@ -13,8 +13,6 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     type PluginInstallationPublisherRequesterOperationV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectExternalActionGitHubAppCloneSelectionV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 
 import axios from '@/api/client/credentialAxios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -87,11 +85,8 @@ export async function acquireGitHubAppCloneToken(input: Readonly<{
     signal: AbortSignal;
 }>): Promise<string> {
     const admitted = input.admittedAction;
-    const projected = admitted?.authorization.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        ? (() => { const opened = OpenProjectInputV1Schema.safeParse(admitted.input);
-            return opened.success && opened.data.materialization.kind === 'clone'
-                ? opened.data.materialization.gitHubApp : undefined; })()
-        : admitted && projectExternalActionGitHubAppCloneSelectionV1(admitted.authorization.binding.actionId, admitted.input);
+    const projected = admitted && projectExternalActionGitHubAppCloneSelectionV1(
+        admitted.authorization.binding.actionId, admitted.input);
     const bound = admitted?.authorization.binding.gitHubAppCloneSelection;
     if (!admitted || !projected || !bound || projected.installationId !== input.selection.installationId
         || projected.repositoryId !== input.selection.repositoryId
