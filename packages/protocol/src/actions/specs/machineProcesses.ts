@@ -62,6 +62,7 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
   id, approval: safety === 'danger' || id === 'machines.processes.startAgain' ? { result: 'required' } : { result: 'none' }, title,
   description,
   safety, sideEffectClass, placements: [], executionPlacement: 'machine',
+  ...(sideEffectClass === 'read' ? { originalExecution: { requesterCredentials: 'none' as const } } : {}),
   // The retained ref can resolve to a service launch. Admission cannot infer its owner from the opaque ref.
   ...(id === 'machines.processes.startAgain' ? { approvalPolicy: { agentDefault: 'authority' as const, uiConfirmation: 'direct' as const } } : {}),
   ...(id === 'machines.processes.stop' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),

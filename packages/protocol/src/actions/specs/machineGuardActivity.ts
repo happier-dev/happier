@@ -31,6 +31,7 @@ function createMachineGuardActivityActionSpecs() {
   return [
   {
     id: 'machines.guard.activity.list', approval: {result: 'required'}, title: 'Read guard activity',
+    originalExecution: { requesterCredentials: 'none' },
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Read these receipts to explain what Happier actually did. Memory can be freed by stopping work; storage remains in Trash until emptied.' },
     description: 'What Happier did by itself, and why. On a shared machine you see your own lines and a count of the rest.',

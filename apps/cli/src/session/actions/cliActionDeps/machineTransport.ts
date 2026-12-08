@@ -361,7 +361,7 @@ export function createCliMachineActionTransport(
         || input.effectActionId === 'agents.config_options.list' && input.request.method === 'probeConfigOptions')
       && originalRequester && originalRequester.authorization === input.context.externalActionExecutionAuthorization
       && managedBinding.installationId === params.externalActionMachineInstallationId);
-    const admittedProcessRead = admittedLocalRequester && input.processEnvironmentRead !== undefined
+    const admittedProcessRead = (admittedLocalRequester || admittedLocalAction) && input.processEnvironmentRead !== undefined
       && [RPC_METHODS.MACHINES_PROCESSES_LIST, RPC_METHODS.MACHINES_PROCESSES_GET, RPC_METHODS.MACHINES_PROCESSES_CHECK]
         .some(method => method === input.method);
     // Session-scoped SCM evidence needs verified ingress. This local adapter
