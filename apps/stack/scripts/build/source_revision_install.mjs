@@ -97,7 +97,7 @@ export async function extractRevision({ repoDir, revision, outputDir, archivePat
  * replaces installed files, never rewrites them). Otherwise the revision's own
  * lockfile is installed frozen into a dependency generation laid out from the
  * base, so another lane's uncommitted dependency edit never reaches a base.
- * @returns {Promise<{ dir: string, identity: string }>}
+ * @returns {Promise<{ dir: string, identity: string, prepared: boolean }>}
  */
 export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall }) {
   const { installIdentity: identity } = await inspectDependencyInputs({ installDir: baseDir });
@@ -106,7 +106,7 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
   return await withBaseLock(dir, signal, async () => {
     if (await isRevisionInstallComplete(dir, identity)) {
       await pinRevisionInstall(dir, pins, pinPath);
-      return { dir, identity };
+      return { dir, identity, prepared: false };
     }
     const staging = `${dir}.tmp-${randomUUID()}`;
     try {
@@ -151,7 +151,7 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
     }
     // Never chmod it: a snapshot's files share inodes with the checkout's installation.
     await pinRevisionInstall(dir, pins, pinPath);
-    return { dir, identity };
+    return { dir, identity, prepared: true };
   });
 }
 
@@ -203,7 +203,7 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
   try {
     for (const dir of ['', ...projects]) {
       const modules = join(baseDir, dir, 'node_modules');
-      const held = await lstat(modules).then(() => `${modules}.held-${randomUUID()}`, error => error.code === 'ENOENT' ? null : Promise.reject(error));
+      const held = await lstat(modules).then(() => join(dirname(modules), `.tmp.node_modules.held-${randomUUID()}`), error => error.code === 'ENOENT' ? null : Promise.reject(error));
       if (held) await rename(modules, held);
       lent.push({ modules, held });
       await mkdir(join(staging, dir, 'node_modules'), { recursive: true });

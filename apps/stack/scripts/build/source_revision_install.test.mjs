@@ -14,6 +14,76 @@ import { resolveExpoBin } from '../utils/expo/command.mjs';
 
 const workspaceDirs = [join('apps', 'docs')];
 
+test('frozen installs keep held dependency trees outside replica source and restore the original trees', async t => {
+  const { fixture, repoDir, env } = await createWorkspace(t);
+  const baseDir = fixture.path('held-base');
+  await cp(repoDir, baseDir, { recursive: true, filter: source => !relative(repoDir, source).split(sep).includes('node_modules') });
+  const modules = ['', ...workspaceDirs].map(dir => join(baseDir, dir, 'node_modules'));
+  for (const directory of modules) {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'original-generated-client'), directory);
+  }
+  const { DEV_TARGET_MUTAGEN_IGNORE_PATHS } = await import('../utils/dev_targets/mutagen_ignore_paths.mjs');
+  const ignores = fixture.path('replica-ignores');
+  await writeFile(ignores, DEV_TARGET_MUTAGEN_IGNORE_PATHS.join('\n') + '\n');
+  const gitDir = fixture.path('empty.git');
+  execFileSync('git', ['init', '--bare', '--quiet', gitDir]);
+  const { default: filesystem } = await import('node:fs/promises');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const rename = filesystem.rename;
+  const observed = [];
+  // Observe the actual OS rename. The matcher is the same Git-style
+  // --exclude-from projection used by replica_source_bytes and Mutagen.
+  t.mock.method(filesystem, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (!modules.includes(from)) return;
+    const sourcePaths = execFileSync('git', [`--git-dir=${gitDir}`, `--work-tree=${baseDir}`,
+      '-c', 'core.fsmonitor=false', 'ls-files', '--others', '-z', `--exclude-from=${ignores}`],
+    { cwd: baseDir, env: { ...env, GIT_INDEX_FILE: fixture.path('empty-index') }, encoding: 'utf8' }).split('\0');
+    observed.push({ held: relative(baseDir, to).split(sep).join('/'), sourcePaths });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await prepareRevisionInstall({ baseDir, treesRoot: fixture.path('held-store'), workspaceDirs, env });
+  assert.equal(observed.length, modules.length, 'both physical dependency trees were lent');
+  for (const directory of modules) {
+    assert.equal(await readFile(join(directory, 'original-generated-client'), 'utf8'), directory, 'the original tree is restored');
+  }
+  for (const { held, sourcePaths } of observed) {
+    assert.ok(sourcePaths.includes('package.json'), 'the replica matcher still enumerates authored source');
+    assert.equal(sourcePaths.some(path => path.startsWith(`${held}/`)), false,
+      `held dependency bytes must match the existing replica ignores: ${held}`);
+    assert.equal(existsSync(join(baseDir, held)), false, 'restoration leaves no held tree');
+  }
+});
+
+test('a completed basis install reclaims obsolete installs while preserving readers and the newest two', async t => {
+  const { fixture, repoDir, env } = await createWorkspace(t);
+  env.HAPPIER_STACK_STORAGE_DIR = fixture.path('stacks');
+  const treesRoot = join(env.HAPPIER_STACK_STORAGE_DIR, 'source-revision-trees');
+  const old = [];
+  for (const [index, name] of ['obsolete', 'reader', 'previous'].entries()) {
+    const dir = join(treesRoot, 'installs', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: name }));
+    await writeFile(join(dir, 'payload'), name);
+    await utimes(dir, index + 1, index + 1);
+    old.push(dir);
+  }
+  await mkdir(`${old[1]}.refs`);
+  await writeFile(join(`${old[1]}.refs`, 'reader.json'), JSON.stringify({ pid: process.pid }));
+  const { withBasisDependencyInstall } = await import('../utils/dev_targets/basis_dependency_install.mjs');
+  let installed;
+  assert.equal(await withBasisDependencyInstall({ repoDir, workspaceDirs, env }, async dir => {
+    installed = dir;
+    assert.equal(existsSync(old[0]), true, 'cleanup waits for the admitted consumer to finish');
+    return 'consumed';
+  }), 'consumed');
+  assert.equal(existsSync(old[0]), false, 'successful installation triggers existing keep-two retention');
+  for (const dir of [old[1], old[2], installed]) assert.equal(existsSync(dir), true, dir);
+  assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
+});
+
 async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-links-' });
   const repoDir = fixture.path('checkout');
